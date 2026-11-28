@@ -46,15 +46,33 @@ function page(location: PageLocation, title: string, query: string, content: str
     border-radius:24px;border:1px solid #004a33;background:#004a33;color:#fffefa;font-size:15px;font-weight:500;cursor:pointer}
   .passport-card button.secondary{background:var(--bg);color:var(--fg);border-color:var(--line);font-size:14px;font-weight:500}
   .passport-card button:disabled{opacity:.5;cursor:wait}
-  .code-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-  .code-row + .code-row{margin-top:8px}
-  .code-row input,.passport-card .code-row button{min-height:44px;padding:8px 10px}
-  .passport-card .code-row button{font-size:14px;white-space:nowrap}
   .actions{display:grid;gap:8px;margin-bottom:16px}
   .actions button{gap:12px}
   .mark{width:18px;height:18px;flex:none}
   .or{display:flex;align-items:center;gap:12px;margin:0 0 12px;color:var(--muted);font-size:12px}
   .or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
+  [hidden]{display:none!important}
+  .email-step{display:grid;gap:10px}
+  .sent-to{margin:0;font-size:14px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+  .sent-to strong{color:var(--fg);font-weight:600}
+  .passport-card input.otp{text-align:center;font-size:22px;letter-spacing:.35em;font-variant-numeric:tabular-nums}
+  .passport-card button.link{display:inline;width:auto;min-height:0;padding:0;border:0;background:none;
+    color:#005040;font-size:14px;font-weight:600;text-decoration:underline;text-underline-offset:3px}
+  .passport-card button.link:disabled{color:var(--muted);text-decoration:none;opacity:1;cursor:default}
+  .center{text-align:center}
+  .offer{text-align:center}
+  .offer .mark{width:40px;height:40px;color:#005040}
+  .offer h2{font-size:20px;margin:8px 0 6px}
+  .offer p{margin:0 0 18px;color:var(--muted);font-size:14px;line-height:1.55}
+  .note{margin:0 0 16px;color:var(--muted);font-size:14px;line-height:1.55}
+  .passkey-list{list-style:none;margin:0 0 16px;padding:0;border:1px solid var(--line);border-radius:12px}
+  .passkey-list:empty{display:none}
+  .passkey-list li{display:flex;align-items:center;gap:12px;padding:12px 14px}
+  .passkey-list li + li{border-top:1px solid var(--line)}
+  .passkey-list .info{flex:1;min-width:0;line-height:1.4}
+  .passkey-list .info span{display:block;color:var(--muted);font-size:13px}
+  .passport-card .passkey-list button{width:auto;min-height:36px;padding:6px 14px;font-size:13px}
+  .back{display:block;margin-top:16px;text-align:center;font-size:14px;color:#005040}
   dd{margin:0 0 .7rem;overflow-wrap:anywhere}
   #status{margin:0}${style}
   #status:not(:empty){margin-top:12px;padding:8px 12px;border-radius:8px;font-weight:600;color:#087443;background:#e8f7ee}
@@ -66,8 +84,8 @@ function page(location: PageLocation, title: string, query: string, content: str
     .passport-card .sub{font-size:17px}
     .passport-card .actions{gap:12px;margin-bottom:22px}
     .passport-card .or{margin-bottom:16px}
-    .passport-card button,.passport-card .code-row input,.passport-card .code-row button{min-height:50px}
-    .code-row + .code-row{margin-top:12px}
+    .passport-card button,.passport-card .email-step input{min-height:50px}
+    .passport-card button.link{min-height:0}
   }
 </style>
 </head>
@@ -92,7 +110,13 @@ const oauthQuery = document.querySelector(".passport-card").dataset.oauthQuery;
 const prefix = ${JSON.stringify(prefix)};
 const language = ${JSON.stringify(language)};
 const copy = ${JSON.stringify(pageCopy[language])};
-class FeedbackError extends Error {}
+class FeedbackError extends Error {
+  constructor(message, status = 0, code = "") {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
 function showStatus(message, kind = "success") {
   status.dataset.kind = kind;
   status.textContent = message;
@@ -106,8 +130,9 @@ async function api(path, body) {
   }
   const response = await fetch(prefix + "/api/auth" + path, options);
   if (!response.ok) {
-    if (response.status === 429) throw new FeedbackError(copy.rateLimited);
-    throw new FeedbackError(copy.failed);
+    const payload = await response.json().catch(() => ({}));
+    const code = typeof payload?.code === "string" ? payload.code : "";
+    throw new FeedbackError(response.status === 429 ? copy.rateLimited : copy.failed, response.status, code);
   }
   return response.json();
 }
@@ -144,32 +169,117 @@ ${script}
   });
 }
 
+/** PASSPORT_AFTER_LOGIN_URL if it is an https (or loopback) URL, otherwise "". */
+export function afterLoginTarget(configured?: string) {
+  const value = configured?.trim() ?? "";
+  return value && isHttpUrl(value) ? value : "";
+}
+
+const passkeyMark = `<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M14.5 2a5.5 5.5 0 0 0-5.4 6.6L2 15.7V20h4.3v-2.2H8.5v-2.2h2.2l2.2-2.2A5.5 5.5 0 1 0 14.5 2zm1.8 4.2a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8z"/></svg>`;
+
+/** Shown once a user is signed in by another method and has no passkey yet. */
+function passkeyOffer(copy: (typeof pageCopy)[Language], hidden: boolean) {
+  return `
+<section id="passkey-offer" class="offer"${hidden ? " hidden" : ""}>
+  ${passkeyMark}
+  <h2>${copy.offerTitle}</h2>
+  <p>${copy.offerBody}</p>
+  <div class="actions">
+    <button id="offer-create" type="button">${copy.offerCreate}</button>
+    <button id="offer-later" type="button" class="secondary">${copy.offerLater}</button>
+  </div>
+</section>`;
+}
+
+// Registration needs a signed-in session (the passkey plugin's default), so a
+// passkey is always added to an account created by email, Google or GitHub.
+const passkeyScript = `
+const remindDays = 30;
+function passkeySupported() {
+  return Boolean(window.PublicKeyCredential?.parseCreationOptionsFromJSON);
+}
+function passkeyName() {
+  const ua = navigator.userAgent;
+  const device = ua.includes("iPhone") ? "iPhone" : ua.includes("iPad") ? "iPad" : ua.includes("Android") ? "Android"
+    : ua.includes("Macintosh") ? (navigator.maxTouchPoints > 1 ? "iPad" : "Mac") : ua.includes("Windows") ? "Windows"
+    : ua.includes("CrOS") ? "Chromebook" : ua.includes("Linux") ? "Linux" : "";
+  const browser = ua.includes("Edg") ? "Edge" : ua.includes("Firefox") || ua.includes("FxiOS") ? "Firefox"
+    : ua.includes("Chrome") || ua.includes("CriOS") ? "Chrome" : ua.includes("Safari") ? "Safari" : "";
+  return [device, browser].filter(Boolean).join(" · ") || copy.passkeyDefaultName;
+}
+async function createPasskey() {
+  if (!passkeySupported()) throw new FeedbackError(copy.passkeyCreateUnsupported);
+  const options = await api("/passkey/generate-register-options");
+  let credential = null;
+  try {
+    credential = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
+  } catch (error) {
+    if (error?.name === "InvalidStateError") throw new FeedbackError(copy.passkeyExists);
+    if (error?.name === "NotAllowedError" || error?.name === "AbortError") throw new FeedbackError(copy.passkeyNotCreated);
+    throw error;
+  }
+  if (!credential) throw new FeedbackError(copy.passkeyNotCreated);
+  await api("/passkey/verify-registration", { response: credential.toJSON(), name: passkeyName() });
+}
+function remindAfter(userId) {
+  try { return Number(localStorage.getItem("passport.passkeyLater." + userId)) || 0; } catch { return 0; }
+}
+function remindLater(userId) {
+  try { localStorage.setItem("passport.passkeyLater." + userId, String(Date.now() + remindDays * 86400000)); } catch {}
+}
+let offerUser = "";
+let offerDone = async () => {};
+function showPasskeyOffer(userId, done) {
+  offerUser = userId;
+  offerDone = done;
+  showStatus("");
+  document.querySelector("#sign-in-methods")?.setAttribute("hidden", "");
+  document.querySelector("#passkey-offer").hidden = false;
+  document.querySelector("#offer-create").focus();
+}
+const offerCreate = document.querySelector("#offer-create");
+const offerLater = document.querySelector("#offer-later");
+offerCreate?.addEventListener("click", () => act(offerCreate, async () => {
+  await createPasskey();
+  showStatus(copy.passkeySaved);
+  await offerDone();
+}));
+offerLater?.addEventListener("click", () => act(offerLater, async () => {
+  remindLater(offerUser);
+  await offerDone();
+}));`;
+
 export function signInPage(
   location: PageLocation,
   query: string,
   legacy: { clientId: string; redirectUri: string; state: string },
   brand: { name?: string; afterLoginUrl?: string } = {},
+  next = "",
 ) {
   const copy = pageCopy[location.language];
   // Only an https (or loopback) URL is used; anything else falls back to the signed-in page.
-  const configured = brand.afterLoginUrl?.trim() ?? "";
-  const afterLogin = configured && isHttpUrl(configured) ? configured : "";
-  const attrs = `data-client-id="${escapeHtml(legacy.clientId)}" data-redirect-uri="${escapeHtml(legacy.redirectUri)}" data-state="${escapeHtml(legacy.state)}"`;
+  const afterLogin = afterLoginTarget(brand.afterLoginUrl);
+  const attrs = `data-client-id="${escapeHtml(legacy.clientId)}" data-redirect-uri="${escapeHtml(legacy.redirectUri)}" data-state="${escapeHtml(legacy.state)}" data-next="${escapeHtml(next)}"`;
   return page(location, copy.signIn, query, `
+<div id="sign-in-methods">
 <div class="actions">
   <button class="secondary" data-provider="google"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg>${copy.google}</button>
   <button class="secondary" data-provider="github"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/></svg>${copy.github}</button>
-  <button id="passkey" class="secondary"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M14.5 2a5.5 5.5 0 0 0-5.4 6.6L2 15.7V20h4.3v-2.2H8.5v-2.2h2.2l2.2-2.2A5.5 5.5 0 1 0 14.5 2zm1.8 4.2a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8z"/></svg>${copy.passkey}</button>
+  <button id="passkey" class="secondary">${passkeyMark}${copy.passkey}</button>
 </div>
 <p class="or">${copy.or}</p>
-<form id="request-code" class="code-row">
-  <input id="email" type="email" autocomplete="email" aria-label="${copy.email}" placeholder="${copy.email}" required>
+<form id="request-code" class="email-step">
+  <input id="email" type="email" autocomplete="username webauthn" aria-label="${copy.email}" placeholder="${copy.email}" required>
   <button type="submit">${copy.send}</button>
 </form>
-<form id="verify-code" class="code-row">
-  <input id="code" inputmode="numeric" autocomplete="one-time-code" aria-label="${copy.code}" placeholder="${copy.code}" pattern="[0-9]{6}" maxlength="6" required>
-  <button type="submit">${copy.confirm}</button>
-</form>`, `
+<form id="verify-code" class="email-step" hidden>
+  <p class="sent-to">${copy.sentTo} <strong id="sent-to"></strong> · <button id="change-email" type="button" class="link">${copy.changeEmail}</button></p>
+  <input id="code" class="otp" inputmode="numeric" autocomplete="one-time-code" aria-label="${copy.code}" placeholder="000000" pattern="[0-9]{6}" maxlength="6" required>
+  <button id="verify" type="submit">${copy.confirm}</button>
+  <p class="center"><button id="resend" type="button" class="link">${copy.resend}</button></p>
+</form>
+</div>
+${passkeyOffer(copy, true)}`, `
 const mainEl = document.querySelector(".passport-card");
 const legacy = {
   clientId: mainEl.dataset.clientId || "",
@@ -177,7 +287,9 @@ const legacy = {
   state: mainEl.dataset.state || "",
 };
 const hasLegacyRequest = !oauthQuery && Boolean(legacy.clientId && legacy.redirectUri && legacy.state);
-const afterLoginUrl = ${scriptJson(afterLogin)};
+// Where a plain sign-in lands: the page that sent the user here, or the configured URL.
+const landingURL = mainEl.dataset.next || ${scriptJson(afterLogin)};
+${passkeyScript}
 async function continueLegacy() {
   const response = await fetch(prefix + "/v1/connect/authorize", {
     method: "POST",
@@ -203,64 +315,252 @@ async function finishLogin(result) {
     await continueLegacy();
   } else if (oauthQuery || result.redirect === true) {
     finish(result, copy.signedIn);
-  } else if (afterLoginUrl) {
-    window.location.assign(afterLoginUrl);
+  } else if (landingURL) {
+    window.location.assign(landingURL);
   } else {
     showStatus(copy.signedIn);
+  }
+}
+/** The signed-in user's id when they have no passkey and have not said "Maybe later" on this device. */
+async function passkeyOfferUser() {
+  if (!passkeySupported()) return "";
+  try {
+    if (!(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())) return "";
+    const session = await api("/get-session");
+    const userId = session?.user?.id;
+    if (!userId || remindAfter(userId) > Date.now()) return "";
+    const passkeys = await api("/passkey/list-user-passkeys");
+    return Array.isArray(passkeys) && passkeys.length === 0 ? userId : "";
+  } catch {
+    return "";
   }
 }
 const requestForm = document.querySelector("#request-code");
 const verifyForm = document.querySelector("#verify-code");
 const email = document.querySelector("#email");
 const code = document.querySelector("#code");
+const verify = document.querySelector("#verify");
+const sentTo = document.querySelector("#sent-to");
+const resend = document.querySelector("#resend");
 let requestedEmail = "";
+let resendTimer = 0;
 const oauth = oauthQuery ? { oauth_query: oauthQuery } : {};
 if (hasLegacyRequest) {
   api("/get-session").then(async (session) => {
     if (session?.user) await continueLegacy();
   }).catch((error) => showStatus(error instanceof FeedbackError ? error.message : copy.cannotReturn, "error"));
 }
+function showCodeStep(show) {
+  requestForm.hidden = show;
+  verifyForm.hidden = !show;
+}
+function startResendCountdown() {
+  clearInterval(resendTimer);
+  const until = Date.now() + 60000;
+  const tick = () => {
+    const left = Math.ceil((until - Date.now()) / 1000);
+    resend.disabled = left > 0;
+    resend.textContent = left > 0 ? copy.resendIn.replace("{s}", left) : copy.resend;
+    if (left <= 0) clearInterval(resendTimer);
+  };
+  tick();
+  resendTimer = setInterval(tick, 1000);
+}
+async function sendCode(button, target) {
+  let message = "";
+  await act(button, async () => {
+    try {
+      await api("/email-otp/send-verification-otp", { email: target, type: "sign-in" });
+      message = copy.sent;
+    } catch (error) {
+      // A code already went out within the last minute: it is still valid.
+      if (error?.code !== "COOLDOWN") throw error;
+      message = copy.sentRecently;
+    }
+  });
+  if (!message) return;
+  requestedEmail = target;
+  sentTo.textContent = target;
+  showCodeStep(true);
+  code.value = "";
+  code.focus();
+  showStatus(message);
+  startResendCountdown();
+}
 requestForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  act(event.submitter, async () => {
-    const target = email.value.trim().toLowerCase();
-    await api("/email-otp/send-verification-otp", { email: target, type: "sign-in" });
-    requestedEmail = target;
-    code.focus();
-    showStatus(copy.sent);
-  });
+  sendCode(event.submitter, email.value.trim().toLowerCase());
+});
+resend.addEventListener("click", () => sendCode(resend, requestedEmail));
+document.querySelector("#change-email").addEventListener("click", () => {
+  clearInterval(resendTimer);
+  showCodeStep(false);
+  showStatus("");
+  email.focus();
+});
+code.addEventListener("input", () => {
+  const digits = code.value.replace(/[^0-9]/g, "").slice(0, 6);
+  if (digits !== code.value) code.value = digits;
+  if (digits.length === 6 && !verify.disabled) verifyForm.requestSubmit(verify);
 });
 verifyForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!email.reportValidity()) return;
-  act(event.submitter, async () => {
-    const target = email.value.trim().toLowerCase();
-    if (requestedEmail && target !== requestedEmail) throw new FeedbackError(copy.emailChanged);
-    await finishLogin(await api("/sign-in/email-otp", { email: target, otp: code.value, ...oauth }));
+  act(verify, async () => {
+    const result = await api("/sign-in/email-otp", { email: requestedEmail, otp: code.value, ...oauth });
+    const userId = await passkeyOfferUser();
+    if (userId) showPasskeyOffer(userId, () => finishLogin(result));
+    else await finishLogin(result);
   });
 });
+// After Google or GitHub, the account page offers a passkey and then goes on to next.
+function offerThen(next) {
+  return prefix + "/" + language + "/account?setup=1&next=" + encodeURIComponent(next);
+}
 for (const button of document.querySelectorAll("[data-provider]")) {
   button.addEventListener("click", () => act(button, async () => {
     const result = await api("/sign-in/social", {
       provider: button.dataset.provider,
-      callbackURL: hasLegacyRequest || oauthQuery || !afterLoginUrl ? window.location.href : afterLoginUrl,
+      // OAuth clients continue straight to the authorization; Better Auth ignores this URL then.
+      callbackURL: oauthQuery ? window.location.href : offerThen(hasLegacyRequest || !landingURL ? window.location.href : landingURL),
       disableRedirect: true,
       ...oauth,
     });
     if (!followRedirect(result.url)) throw new FeedbackError(copy.socialFailed);
   }));
 }
-const passkey = document.querySelector("#passkey");
-passkey.addEventListener("click", () => act(passkey, async () => {
-  if (!window.PublicKeyCredential?.parseRequestOptionsFromJSON) {
-    throw new FeedbackError(copy.passkeyUnsupported);
-  }
+let passkeyRequest = null;
+/** Conditional mode feeds passkeys into the email field's autofill; it fails silently. */
+async function passkeySignIn(conditional) {
+  passkeyRequest?.abort();
+  const request = passkeyRequest = new AbortController();
   const options = await api("/passkey/generate-authenticate-options");
-  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-  const credential = await navigator.credentials.get({ publicKey });
-  if (!credential) throw new FeedbackError(copy.passkeyCanceled);
-  await finishLogin(await api("/passkey/verify-authentication", { response: credential.toJSON(), ...oauth }));
-}));`, attrs, copy.subtitle, "", brand.name?.trim() || "Passport");
+  let credential = null;
+  try {
+    credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+      signal: request.signal,
+      ...(conditional ? { mediation: "conditional" } : {}),
+    });
+  } catch (error) {
+    if (conditional || error?.name === "AbortError") return;
+    if (error?.name === "NotAllowedError") throw new FeedbackError(copy.passkeyCanceled);
+    throw error;
+  }
+  if (!credential) {
+    if (conditional) return;
+    throw new FeedbackError(copy.passkeyCanceled);
+  }
+  let result;
+  try {
+    result = await api("/passkey/verify-authentication", { response: credential.toJSON(), ...oauth });
+  } catch (error) {
+    if (error?.code === "PASSKEY_NOT_FOUND") throw new FeedbackError(copy.passkeyUnknown);
+    throw error;
+  }
+  await finishLogin(result);
+}
+function startPasskeyAutofill() {
+  const credential = window.PublicKeyCredential;
+  if (!credential?.parseRequestOptionsFromJSON || !credential.isConditionalMediationAvailable) return;
+  credential.isConditionalMediationAvailable()
+    .then((available) => available && passkeySignIn(true))
+    .catch((error) => showStatus(error instanceof FeedbackError ? error.message : copy.failed, "error"));
+}
+const passkey = document.querySelector("#passkey");
+passkey.addEventListener("click", async () => {
+  if (!window.PublicKeyCredential?.parseRequestOptionsFromJSON) {
+    showStatus(copy.passkeyUnsupported, "error");
+    return;
+  }
+  await act(passkey, () => passkeySignIn(false));
+  startPasskeyAutofill();
+});
+startPasskeyAutofill();`, attrs, copy.subtitle, "", brand.name?.trim() || "Passport");
+}
+
+/**
+ * Passkey settings for the signed-in user. With setup, it is the one-time offer
+ * after a first Google or GitHub sign-in and then continues to next.
+ */
+export function accountPage(
+  location: PageLocation,
+  user: { id: string; email: string },
+  options: { setup: boolean; next: string; signIn: string; account: string; name?: string },
+) {
+  const copy = pageCopy[location.language];
+  const productName = options.name?.trim() || "Passport";
+  const attrs = `data-user-id="${escapeHtml(user.id)}" data-next="${escapeHtml(options.next)}" data-sign-in="${escapeHtml(options.signIn)}"`;
+  if (options.setup) {
+    // With nowhere to return to, the offer ends on the passkey settings.
+    return page(location, copy.signedIn, "", passkeyOffer(copy, false), `
+const mainEl = document.querySelector(".passport-card");
+${passkeyScript}
+const next = mainEl.dataset.next || ${scriptJson(options.account)};
+if (!passkeySupported() || remindAfter(mainEl.dataset.userId) > Date.now()) window.location.replace(next);
+else showPasskeyOffer(mainEl.dataset.userId, async () => window.location.assign(next));`, attrs, "", "", productName);
+  }
+  return page(location, copy.account, "", `
+<p class="note">${copy.accountNote}</p>
+<ul id="passkey-list" class="passkey-list"></ul>
+<p id="passkey-empty" class="note center" hidden>${copy.passkeyNone}</p>
+<div class="actions">
+  <button id="passkey-add" type="button">${passkeyMark}${copy.passkeyAdd}</button>
+  <button id="sign-in-again" type="button" class="secondary" hidden>${copy.signInAgain}</button>
+</div>
+${options.next ? `<a class="back" href="${escapeHtml(options.next)}">${copy.back}</a>` : ""}`, `
+const mainEl = document.querySelector(".passport-card");
+${passkeyScript}
+const list = document.querySelector("#passkey-list");
+const empty = document.querySelector("#passkey-empty");
+const add = document.querySelector("#passkey-add");
+const signInAgain = document.querySelector("#sign-in-again");
+const dateFormat = new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : language, { dateStyle: "medium" });
+function passkeyRow(item) {
+  const row = document.createElement("li");
+  const info = document.createElement("div");
+  info.className = "info";
+  const name = document.createElement("strong");
+  name.textContent = item.name || copy.passkeyDefaultName;
+  const meta = document.createElement("span");
+  const added = item.createdAt ? copy.passkeyAdded.replace("{date}", dateFormat.format(new Date(item.createdAt))) : "";
+  meta.textContent = [added, item.backedUp ? copy.passkeySynced : copy.passkeyDevice].filter(Boolean).join(" · ");
+  info.append(name, meta);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "secondary";
+  remove.textContent = copy.passkeyRemove;
+  remove.addEventListener("click", () => {
+    if (!window.confirm(copy.passkeyRemoveConfirm)) return;
+    act(remove, async () => {
+      await api("/passkey/delete-passkey", { id: item.id });
+      await loadPasskeys();
+      showStatus(copy.passkeyRemoved);
+    });
+  });
+  row.append(info, remove);
+  return row;
+}
+async function loadPasskeys() {
+  const passkeys = await api("/passkey/list-user-passkeys");
+  list.replaceChildren(...passkeys.map(passkeyRow));
+  empty.hidden = passkeys.length > 0;
+}
+loadPasskeys().catch((error) => showStatus(error instanceof FeedbackError ? error.message : copy.failed, "error"));
+add.addEventListener("click", () => act(add, async () => {
+  try {
+    await createPasskey();
+  } catch (error) {
+    // Adding a passkey needs a recent sign-in (Better Auth's fresh session).
+    if (error?.code === "SESSION_NOT_FRESH") {
+      signInAgain.hidden = false;
+      throw new FeedbackError(copy.reauth);
+    }
+    throw error;
+  }
+  await loadPasskeys();
+  showStatus(copy.passkeySaved);
+}));
+signInAgain.addEventListener("click", () => window.location.assign(mainEl.dataset.signIn));`, attrs, copy.accountSub.replace("{email}", user.email), "", productName);
 }
 
 export function consentPage(location: PageLocation, query: string, client: string, scope: string, productName = "Passport") {
@@ -287,7 +587,6 @@ document.querySelector("#consent").addEventListener("submit", (event) => {
 
 /** Post-login quiz for OAuth clients listed in QUIZ_CLIENTS. Only served when QUIZ_REGISTRATION=on. */
 const quizStyle = `
-  [hidden]{display:none!important}
   .quiz h2{font-size:18px;margin:0 0 6px}
   .quiz-note{margin:0 0 12px;color:var(--muted);font-size:14px;line-height:1.5}
   .quiz fieldset{margin:0 0 12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px}

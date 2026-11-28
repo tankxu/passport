@@ -28,13 +28,21 @@ Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, and `GITHUB_
 
 For local provider testing, use OAuth clients with callbacks at `http://127.0.0.1:8788/api/auth/callback/google` and `http://127.0.0.1:8788/api/auth/callback/github`. Both sign-in methods require a verified account email.
 
+## Passkeys
+
+An account is created only by email code, Google or GitHub. A passkey is then added to that signed-in account (`registration.requireSession` in `src/auth.ts`), so a passkey never creates an account.
+
+- After an email-code sign-in, a user with no passkey is offered one on the same page if the device has a platform authenticator. After a first Google or GitHub sign-in, the social callback goes through `/passport/account?setup=1&next=…` for the same offer. "Maybe later" hides it on that device for 30 days. OAuth clients skip the social offer because Better Auth continues the authorization directly.
+- `/passport/account` (or `/passport/<en|zh|th>/account`) lists, adds and removes passkeys. Link to it from app settings; add `?next=<same-origin URL>` to set where its "Back" link and the offer after sign-in go. Without `next` they use `PASSPORT_AFTER_LOGIN_URL`; with neither, the offer ends on the passkey settings and no "Back" link is shown. Adding a passkey needs a sign-in from the last day (Better Auth's fresh session); otherwise the page asks the user to sign in again.
+- The email field offers saved passkeys in the browser's autofill (WebAuthn conditional mediation), so the passkey button is optional.
+
 ## Quiz gate for selected apps
 
 An OAuth client can require a short quiz before its first authorization. This is off unless the deployment sets `QUIZ_REGISTRATION=on`.
 
 **With the switch off, nothing changes.** The quiz plugin is not registered, no `/quiz` page or endpoint exists, and no quiz table or new column is read or written. This code runs on the current production schema without migration `0002`. User rows, sessions, OIDC claims, the login and consent pages, CoLiving, canteen and the legacy passcode/connect APIs behave exactly as on `main` (see `src/quiz/flow.test.ts`, which runs these flows against `main`'s schema).
 
-**With the switch on**, anyone can still create an account by email code, Google, GitHub or passkey. When a signed-in user authorizes a client listed in `QUIZ_CLIENTS` and has not passed yet, Better Auth's `postLogin` step sends them to `/passport/quiz`. Once they pass, the authorization continues and the app gets its code. The pass is stored in the `quiz_registration` table (user, first sign-in method, time, score) and is asked for only once. Other clients never see the quiz. No OIDC claims are added: an authorization for a quiz client means the user passed.
+**With the switch on**, anyone can still create an account by email code, Google or GitHub, and sign in with a passkey added later. When a signed-in user authorizes a client listed in `QUIZ_CLIENTS` and has not passed yet, Better Auth's `postLogin` step sends them to `/passport/quiz`. Once they pass, the authorization continues and the app gets its code. The pass is stored in the `quiz_registration` table (user, first sign-in method, time, score) and is asked for only once. Other clients never see the quiz. No OIDC claims are added: an authorization for a quiz client means the user passed.
 
 | Variable | Meaning |
 | --- | --- |
