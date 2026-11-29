@@ -13,7 +13,7 @@ export interface ClientProvision {
   url: string;
   /** Client id that receives the external id returned by `url`. */
   linkAs: string;
-  /** When set, `external_id` in the response must match. Otherwise any short token is accepted. */
+  /** When set, the whole `external_id` in the response must match. Otherwise any short token is accepted. */
   externalIdPattern?: string;
 }
 
@@ -39,7 +39,8 @@ const publishedDefaults = new Set([
   "b767014ae8a00d48a50591b60d30e9e7578c76aaa9a37461fc0049a623a052c6",
 ]);
 
-function isHttpUrl(value: string): boolean {
+/** https, or http on loopback for local development. */
+export function isHttpUrl(value: string): boolean {
   try {
     const url = new URL(value);
     if (url.protocol === "https:") return true;
@@ -87,7 +88,7 @@ export function parsePassportClients(raw: string | undefined): PassportClient[] 
       }
       if (typeof hook.externalIdPattern === "string") {
         try {
-          RegExp(hook.externalIdPattern);
+          wholeMatch(hook.externalIdPattern);
         } catch {
           throw new Error(`${where}.provision.externalIdPattern is not a regular expression`);
         }
@@ -111,11 +112,19 @@ export function parsePassportClients(raw: string | undefined): PassportClient[] 
   for (const client of clients) {
     if (client.requires === client.id) throw new Error(`${client.id} cannot require itself`);
     if (client.requires && !ids.has(client.requires)) throw new Error(`${client.id} requires an unknown client`);
-    if (client.provision && !ids.has(client.provision.linkAs)) {
-      throw new Error(`${client.id} provisions an unknown client`);
+    if (client.provision && !client.requires) throw new Error(`${client.id} has provision but no requires`);
+    if (client.provision && client.provision.linkAs !== client.requires) {
+      throw new Error(`${client.id} provision.linkAs must equal requires`);
     }
   }
   return clients;
+}
+
+/** The pattern must match the whole value, so `member:\\d+` does not accept `xmember:1junk`. */
+export function wholeMatch(pattern: string): RegExp {
+  // Compile it alone first: an unbalanced pattern such as `a)|(.*` would otherwise escape the anchors.
+  new RegExp(pattern);
+  return new RegExp(`^(?:${pattern})$`);
 }
 
 export function clientById(clients: readonly PassportClient[], clientId: string): PassportClient | undefined {

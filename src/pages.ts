@@ -1,5 +1,6 @@
 import { LANGUAGES, renderFooter, renderHeader, VERSION } from "@4seas/site-chrome";
-import { escapeHtml } from "./html.ts";
+import { escapeHtml, scriptJson } from "./html.ts";
+import { isHttpUrl } from "./policy/clients.ts";
 import type { Language } from "./locale.ts";
 import { pageCopy } from "./page-copy.ts";
 import { quizCopy } from "./quiz/copy.ts";
@@ -150,6 +151,9 @@ export function signInPage(
   brand: { name?: string; afterLoginUrl?: string } = {},
 ) {
   const copy = pageCopy[location.language];
+  // Only an https (or loopback) URL is used; anything else falls back to the signed-in page.
+  const configured = brand.afterLoginUrl?.trim() ?? "";
+  const afterLogin = configured && isHttpUrl(configured) ? configured : "";
   const attrs = `data-client-id="${escapeHtml(legacy.clientId)}" data-redirect-uri="${escapeHtml(legacy.redirectUri)}" data-state="${escapeHtml(legacy.state)}"`;
   return page(location, copy.signIn, query, `
 <div class="actions">
@@ -173,7 +177,7 @@ const legacy = {
   state: mainEl.dataset.state || "",
 };
 const hasLegacyRequest = !oauthQuery && Boolean(legacy.clientId && legacy.redirectUri && legacy.state);
-const afterLoginUrl = ${JSON.stringify(brand.afterLoginUrl?.trim() || "")};
+const afterLoginUrl = ${scriptJson(afterLogin)};
 async function continueLegacy() {
   const response = await fetch(prefix + "/v1/connect/authorize", {
     method: "POST",

@@ -1,3 +1,5 @@
+import { wholeMatch } from "./clients.ts";
+
 export async function provisionLinkedMember(
   fetchImpl: typeof fetch,
   opts: {
@@ -33,6 +35,6 @@ export async function provisionLinkedMember(
   if (!body || typeof body !== "object" || !("external_id" in body)) return null;
   const externalId = (body as { external_id?: unknown }).external_id;
   if (typeof externalId !== "string" || !externalId.trim() || externalId.length > 200) return null;
-  if (opts.externalIdPattern && !new RegExp(opts.externalIdPattern).test(externalId)) return null;
+  if (opts.externalIdPattern && !wholeMatch(opts.externalIdPattern).test(externalId)) return null;
   return { externalId };
 }

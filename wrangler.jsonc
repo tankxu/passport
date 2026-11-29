@@ -8,6 +8,9 @@
   "build": { "command": "node scripts/build-site-chrome.mjs", "watch_dir": "scripts" },
   "assets": { "directory": "./public" },
   "workers_dev": true,
+  // PASSPORT_CLIENTS, the quiz switch and mail branding are set on the deployed Worker, not here.
+  // Without keep_vars, every `wrangler deploy` would delete them and break sign-in for legacy clients.
+  "keep_vars": true,
   "observability": {
     "enabled": true,
     "logs": { "invocation_logs": false }

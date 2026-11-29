@@ -84,6 +84,26 @@ test("PASSPORT_CLIENTS is empty until configured and rejects a client that requi
   assert.throws(() => parsePassportClients(JSON.stringify([{ ...clients[0], requires: "alpha" }])), /cannot require itself/);
 });
 
+test("a provision hook needs requires, and linkAs must equal it", () => {
+  const provision = { url: "https://alpha.example/internal/member", linkAs: "alpha", externalIdPattern: "member:\\d+" };
+  const parsed = parsePassportClients(JSON.stringify([
+    clients[0],
+    { ...clients[1], provision },
+  ]));
+  assert.deepEqual(parsed[1]?.provision, provision);
+  assert.throws(() => parsePassportClients(JSON.stringify([
+    { ...clients[0], provision },
+  ])), /alpha has provision but no requires/);
+  assert.throws(() => parsePassportClients(JSON.stringify([
+    clients[0],
+    { ...clients[1], provision: { ...provision, linkAs: "gamma" } },
+  ])), /beta provision\.linkAs must equal requires/);
+  assert.throws(() => parsePassportClients(JSON.stringify([
+    clients[0],
+    { ...clients[1], provision: { ...provision, externalIdPattern: "a)|(.*" } },
+  ])), /externalIdPattern is not a regular expression/);
+});
+
 test("rejects both kinds of external ID conflict", () => {
   assert.throws(() => linkApp([alpha], { sub: "user-2", app: "alpha", externalId: "resident-1" }, clients), {
     code: "conflict",

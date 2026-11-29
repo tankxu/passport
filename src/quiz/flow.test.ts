@@ -461,3 +461,94 @@ test("on: signing in on Passport's login page during an OIDC request goes to the
     else assert.ok(next.code, `other client gets a code, got ${signedIn.json.url}`);
   }
 });
+
+// ---------- legacy /v1/connect: the requires gate and provision hook ----------
+
+test("legacy connect: beta without an alpha link is refused and no code is issued", async () => {
+  const ctx = setup();
+  const { browser } = await ctx.signIn("nolink@example.test");
+  const denied = await browser.request("/v1/connect/authorize", { client_id: "beta", redirect_uri: "https://beta.example/auth/callback", state: "st" });
+  assert.equal(denied.status, 403, denied.text);
+  assert.equal(denied.json.code, "beta_requires_alpha");
+  assert.equal(denied.json.redirect_to, undefined);
+  const codes = ctx.d1.sqlite.prepare("SELECT COUNT(*) AS n FROM auth_code WHERE client_id = 'beta'").get() as { n: number };
+  assert.equal(codes.n, 0, "no code row for beta");
+});
+
+test("legacy connect: beta authorizes and exchanges once an alpha link exists", async () => {
+  const ctx = setup();
+  const linked = await new ctx.Browser().request("/v1/identity/links", { email: "linked@example.test", app: "alpha", external_id: "r-9" }, { "X-Service-Key": "link-test-key" });
+  assert.equal(linked.status, 200, linked.text);
+  const { browser } = await ctx.signIn("linked@example.test");
+  const authorized = await browser.request("/v1/connect/authorize", { client_id: "beta", redirect_uri: "https://beta.example/auth/callback", state: "st" });
+  assert.equal(authorized.status, 200, authorized.text);
+  const exchanged = await new ctx.Browser().request("/v1/connect/token", {
+    client_id: "beta", client_secret: "beta-test-secret", code: authorized.json.code, redirect_uri: "https://beta.example/auth/callback",
+  });
+  assert.equal(exchanged.status, 200, exchanged.text);
+  assert.equal(exchanged.json.beta_allowed, true);
+  assert.deepEqual(exchanged.json.apps, ["alpha"]);
+});
+
+test("legacy connect: beta's provision hook creates the alpha link, but only a whole-pattern external id", async () => {
+  const ctx = setup();
+  ctx.env.PASSPORT_CLIENTS = JSON.stringify([
+    { id: "alpha", redirects: ["https://alpha.example/auth/callback"] },
+    {
+      id: "beta", redirects: ["https://beta.example/auth/callback"], requires: "alpha",
+      provision: { url: "https://alpha.example/internal/member", linkAs: "alpha", externalIdPattern: "member:\\d+" },
+    },
+  ]);
+  const calls: { key: string | null }[] = [];
+  let externalId = "member:7";
+  const stub = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === "https://alpha.example/internal/member") {
+      calls.push({ key: new Headers(init?.headers).get("X-Service-Key") });
+      return Response.json({ external_id: externalId });
+    }
+    return stub(input, init);
+  }) as typeof fetch;
+  try {
+    const { browser, user } = await ctx.signIn("provisioned@example.test");
+    const authorized = await browser.request("/v1/connect/authorize", { client_id: "beta", redirect_uri: "https://beta.example/auth/callback", state: "st" });
+    assert.equal(authorized.status, 200, authorized.text);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.key, ctx.env.LINK_SERVICE_KEY, "the hook is called with the link service key");
+    const link = ctx.d1.sqlite.prepare("SELECT app, external_id FROM app_link WHERE user_id = ? AND app = 'alpha'").get(user.id) as { app: string; external_id: string } | undefined;
+    assert.equal(link?.app, "alpha");
+    assert.equal(link?.external_id, "member:7");
+    const exchanged = await new ctx.Browser().request("/v1/connect/token", {
+      client_id: "beta", client_secret: "beta-test-secret", code: authorized.json.code, redirect_uri: "https://beta.example/auth/callback",
+    });
+    assert.equal(exchanged.status, 200, exchanged.text);
+    assert.equal(exchanged.json.beta_allowed, true);
+
+    externalId = "xmember:7junk";
+    const { browser: other, user: otherUser } = await ctx.signIn("rejected@example.test");
+    const denied = await other.request("/v1/connect/authorize", { client_id: "beta", redirect_uri: "https://beta.example/auth/callback", state: "st" });
+    assert.equal(denied.status, 403, denied.text);
+    assert.equal(denied.json.code, "beta_requires_alpha");
+    const links = ctx.d1.sqlite.prepare("SELECT COUNT(*) AS n FROM app_link WHERE user_id = ?").get(otherUser.id) as { n: number };
+    assert.equal(links.n, 0, "no link is created for a partially matching external id");
+  } finally {
+    globalThis.fetch = stub;
+  }
+});
+
+test("the login page escapes PASSPORT_AFTER_LOGIN_URL and drops non-https values", async () => {
+  const ctx = setup();
+  ctx.env.PASSPORT_AFTER_LOGIN_URL = "https://ok.example/after?x=</script><script>alert(1)</script>";
+  const page = await new ctx.Browser().request("/login");
+  assert.equal(page.status, 200, page.text);
+  assert.ok(!page.text.includes("</script><script>alert(1)"), "the raw value must not appear in the HTML");
+  assert.ok(page.text.includes('const afterLoginUrl = "https://ok.example/after?x=\\u003c/script>\\u003cscript>alert(1)\\u003c/script>";'));
+  for (const bad of ["javascript:alert(1)", "http://evil.example"]) {
+    ctx.env.PASSPORT_AFTER_LOGIN_URL = bad;
+    const dropped = await new ctx.Browser().request("/login");
+    assert.equal(dropped.status, 200, dropped.text);
+    assert.ok(dropped.text.includes('const afterLoginUrl = "";'), bad);
+    assert.ok(!dropped.text.includes(bad), bad);
+  }
+});

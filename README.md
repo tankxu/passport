@@ -47,11 +47,43 @@ The quiz logic is the standalone module in `packages/quiz-gate/`. `src/quiz/` ho
 
 ### Rollout
 
-1. Deploying this code with the switch off needs nothing: no migration, no secrets, no seed.
+1. The quiz itself needs nothing to stay off: no migration, no quiz variables, no seed. The deployment still needs `PASSPORT_CLIENTS` and `CLIENT_SECRETS` (see [Deploying](#deploying)).
 2. To enable it: apply `migrations/0002_quiz_registration.sql` to the D1 database (it only creates new `quiz_*` tables), seed the bank, then set `QUIZ_REGISTRATION=on` and `QUIZ_CLIENTS=<client id>`.
 3. Optional: mark the app's existing members as passed with `node scripts/import-quiz-preapproved.mjs members.txt --source <app> --remote` (emails file kept outside git). They go straight through on their first visit.
 4. Register the app as an OAuth client (with `skipConsent` for first-party apps) and point it at Passport's OIDC discovery document.
 
 The bank is never committed. Put it in `quiz/bank.local.json` or `quiz/bank.local.js` (git ignores everything in `quiz/` except the example) and run `node scripts/seed-quiz-bank.mjs quiz/bank.local.js`, adding `--remote` for production D1. See `quiz/README.md`.
+
+## Deploying
+
+`wrangler.jsonc` sets `keep_vars: true`, so plain variables set on the Worker survive `wrangler deploy`. Variables in `wrangler.jsonc` still overwrite the Worker's values on every deploy. Secrets are never touched by a deploy.
+
+Set these on the Worker, not in the repository:
+
+| Setting | Kind | Meaning |
+| --- | --- | --- |
+| `PASSPORT_CLIENTS` | plain variable | JSON array of legacy `/v1/connect` clients: `id`, `redirects`, optional `requires` and `provision`. |
+| `CLIENT_SECRETS` | secret | JSON object of client id to that client's `client_secret`. |
+| `LINK_SERVICE_KEY` | secret | Key for `POST /v1/identity/links` and for calls to `provision.url`. |
+| `QUIZ_REGISTRATION`, `QUIZ_CLIENTS`, `QUIZ_LEARN_BASE_URL` | plain variables | Quiz gate, see above. Unset means off. |
+| `PASSPORT_AFTER_LOGIN_URL` | plain variable | Where a bare login (no client) goes. Unset stays on the signed-in page. |
+| `PASSPORT_NAME`, `SUPPORT_EMAIL`, `MAIL_LOGO_URL`, `MAIL_FOOTER` | plain variables | Mail and passkey branding. Unset uses generic Passport wording. |
+
+A client id is part of the public contract. A client with `requires: "<other>"` gets `<id>_allowed` in its token response and the error code `<id>_requires_<other>` when the link is missing. Renaming an id changes those strings and the `client_id` the site sends, so a live site stops working.
+
+### Upgrading a Worker that ran the per-site secret version
+
+Earlier versions read one secret per site (`COLIVING_CLIENT_SECRET`, `CANTEEN_CLIENT_SECRET`) and had the client list in code. This version reads neither. Do the steps in order:
+
+1. `pnpm exec wrangler secret put CLIENT_SECRETS` with `{"<id>": "<that site's current secret>", ...}`, copying each value from the old per-site secret. Keep the ids the sites already send.
+2. Set `PASSPORT_CLIENTS` on the Worker with the same ids and callback URLs as before, including any `requires` and `provision`.
+3. Set the quiz, after-login and branding variables you want to keep. The previous `wrangler.jsonc` set some of these; this one does not.
+4. `pnpm exec wrangler deploy`.
+5. Check `/healthz`, then sign in through every client once and exchange a code.
+6. Only then delete the old per-site secrets.
+
+Deploying before steps 1 and 2 makes every legacy client unknown: authorization returns 403 and code exchange returns 401.
+
+## Local end-to-end runs
 
 For local end-to-end runs, set `RESEND_API_URL=http://127.0.0.1:<port>/emails` in `.dev.vars` to send mail to a local capture server instead of Resend. Only loopback URLs are honored. Never set it in production.

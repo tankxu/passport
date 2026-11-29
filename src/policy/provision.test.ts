@@ -28,4 +28,16 @@ describe("a client provision hook records the returned external id", () => {
     });
     assert.equal(missed, null);
   });
+
+  it("requires the pattern to match the whole external id", async () => {
+    const opts = {
+      serviceKey: "svc", email: "a@b.c", name: null, sub: "sub-a",
+      url: "https://app.example/internal/member", externalIdPattern: "member:\\d+",
+    };
+    const returning = (externalId: string) => (async () => Response.json({ external_id: externalId })) as typeof fetch;
+    assert.deepEqual(await provisionLinkedMember(returning("member:12"), opts), { externalId: "member:12" });
+    for (const externalId of ["xmember:1junk", "member:1junk"]) {
+      assert.equal(await provisionLinkedMember(returning(externalId), opts), null, externalId);
+    }
+  });
 });
