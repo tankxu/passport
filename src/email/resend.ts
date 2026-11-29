@@ -1,5 +1,5 @@
 const ENDPOINT = "https://api.resend.com/emails";
-const DEFAULT_FROM = "4Seas Passport <no-reply@idoris.ai>";
+const DEFAULT_FROM = "Passport <no-reply@example.com>";
 const RETRIABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 type SendResendEmailArgs = {

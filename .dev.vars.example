@@ -1,8 +1,12 @@
 BETTER_AUTH_URL=http://127.0.0.1:8788
 BETTER_AUTH_SECRET=
 RESEND_API_KEY=
-COLIVING_CLIENT_SECRET=
-CANTEEN_CLIENT_SECRET=
+# Legacy /v1/connect clients. PASSPORT_CLIENTS is not a secret.
+# CLIENT_SECRETS is one JSON object of client id -> client_secret. Keep the real value in .dev.vars or a Worker secret.
+# PASSPORT_CLIENTS=[{"id":"alpha","redirects":["https://alpha.example/auth/callback"]},{"id":"beta","redirects":["https://beta.example/auth/callback"],"requires":"alpha"}]
+# CLIENT_SECRETS={"alpha":"change-me-alpha","beta":"change-me-beta"}
+PASSPORT_CLIENTS=
+CLIENT_SECRETS=
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 GITHUB_CLIENT_ID=

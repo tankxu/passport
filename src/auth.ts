@@ -16,9 +16,9 @@ export const AUTH_PATH = "/api/auth";
 export const SEND_OTP = "/email-otp/send-verification-otp";
 export const SIGN_IN_OTP = "/sign-in/email-otp";
 
-// Better Auth ignores basePath when baseURL already contains a path. The public
-// issuer is https://4seas.xyz/passport, so the auth router must be told that
-// its mount is /passport/api/auth and its baseURL is only the origin.
+// Better Auth ignores basePath when baseURL already contains a path. When the
+// issuer is an origin plus a mount, the auth router must be told that its
+// baseURL is only the origin and its mount is <mount>/api/auth.
 export function authRouteBase(issuer: string): { baseURL: string; basePath: string } {
   const url = new URL(issuer);
   const mount = url.pathname.replace(/\/+$/, "");
@@ -47,8 +47,17 @@ export interface Env {
   BETTER_AUTH_SECRET: string;
   MAIL_FROM: string;
   RESEND_API_KEY?: string;
-  COLIVING_CLIENT_SECRET?: string;
-  CANTEEN_CLIENT_SECRET?: string;
+  /** JSON array of legacy connect clients. Empty or unset means there are none. */
+  PASSPORT_CLIENTS?: string;
+  /** JSON object of client id to client_secret. A Worker secret, never a plain var. */
+  CLIENT_SECRETS?: string;
+  /** Shown on the sign-in page, passkey prompt and verification email. */
+  PASSPORT_NAME?: string;
+  /** Where a sign-in with no OAuth request goes. Unset stays on the signed-in page. */
+  PASSPORT_AFTER_LOGIN_URL?: string;
+  SUPPORT_EMAIL?: string;
+  MAIL_LOGO_URL?: string;
+  MAIL_FOOTER?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   GITHUB_CLIENT_ID?: string;
@@ -191,7 +200,12 @@ export function createAuth(env: Env, ctx: ExecutionContext) {
               apiKey,
               from,
               to: email,
-              ...signInCodeEmail(language, otp),
+              ...signInCodeEmail(language, otp, {
+                name: env.PASSPORT_NAME,
+                supportEmail: env.SUPPORT_EMAIL,
+                logoUrl: env.MAIL_LOGO_URL,
+                footer: env.MAIL_FOOTER,
+              }),
               tag: "passport_otp",
               endpoint: env.RESEND_API_URL,
             });
@@ -199,7 +213,7 @@ export function createAuth(env: Env, ctx: ExecutionContext) {
           })());
         },
       }),
-      passkey({ rpID: url.hostname, origin: url.origin, rpName: "4Seas Passport" }),
+      passkey({ rpID: url.hostname, origin: url.origin, rpName: env.PASSPORT_NAME?.trim() || "Passport" }),
     ],
     disabledPaths: [
       "/token",

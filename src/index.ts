@@ -8,9 +8,9 @@ import { AUTH_PATH, authHandlerPath, authRouteBase, createAuth, normalizeEmail, 
 import { passportLanguage, preferredLanguage } from "./locale.ts";
 import { consentPage, quizPage, signInPage } from "./pages.ts";
 import { quizMode } from "./quiz/plugin.ts";
-import { checkRedirect, client_secret_ok, PolicyError } from "./policy/clients.ts";
-import { authorizeGate, ensureLink, hasColiving, snapshot, type AppLink } from "./policy/links.ts";
-import { provisionColivingMember } from "./policy/provision.ts";
+import { checkRedirect, clientById, clientSecretOk, parseClientSecrets, parsePassportClients, PolicyError, policyStatus } from "./policy/clients.ts";
+import { authorizeGate, ensureLink, hasLink, snapshot, type AppLink } from "./policy/links.ts";
+import { provisionLinkedMember } from "./policy/provision.ts";
 
 type Auth = ReturnType<typeof createAuth>;
 type PassportUser = Parameters<typeof snapshot>[0];
@@ -109,11 +109,12 @@ function passportUser(row: UserRow): PassportUser {
   return { id: row.id, email: row.email, emailVerified: Boolean(row.emailVerified), name: row.name || null };
 }
 
-async function linkIdentity(db: D1Database, body: Record<string, unknown>) {
+async function linkIdentity(db: D1Database, env: Env, body: Record<string, unknown>) {
   const email = normalizeEmail(body.email);
   if (!email) return error(400, "invalid_email");
+  const clients = parsePassportClients(env.PASSPORT_CLIENTS);
   const { app, external_id: externalId, display_name: name } = body;
-  if (app !== "coliving" && app !== "canteen") return error(404, "not_found");
+  if (typeof app !== "string" || !clientById(clients, app)) return error(404, "not_found");
   if (typeof externalId !== "string" || !externalId.trim() ||
       (name !== undefined && name !== null && typeof name !== "string")) {
     return error(400, "invalid_request");
@@ -121,7 +122,7 @@ async function linkIdentity(db: D1Database, body: Record<string, unknown>) {
   let user = await db.prepare("SELECT id, email, emailVerified, name FROM user WHERE email = ?")
     .bind(email).first<UserRow>();
   if (!user) {
-    authorizeGate(app, []);
+    authorizeGate(app, [], clients);
     const now = new Date().toISOString();
     // An existing external ID may not provision a second user.
     await db.prepare(`
@@ -135,7 +136,7 @@ async function linkIdentity(db: D1Database, body: Record<string, unknown>) {
     if (!user) return error(409, "conflict");
   }
 
-  await ensureLink(db, { sub: user.id, app, externalId });
+  await ensureLink(db, { sub: user.id, app, externalId }, clients);
   const displayName = name?.trim() || "";
   if (displayName && !user.name) {
     user = await db.prepare(`
@@ -144,7 +145,7 @@ async function linkIdentity(db: D1Database, body: Record<string, unknown>) {
       WHERE id = ?3 AND name = '' RETURNING id, email, emailVerified, name
     `).bind(displayName, new Date().toISOString(), user.id).first<UserRow>() ?? user;
   }
-  return Response.json(snapshot(passportUser(user), await appLinks(db, user.id)), {
+  return Response.json(snapshot(passportUser(user), await appLinks(db, user.id), clients), {
     headers: { "Cache-Control": "no-store" },
   });
 }
@@ -159,24 +160,28 @@ async function authorize(auth: Auth, env: Env, request: Request, body: Record<st
   if (origin && origin !== new URL(env.BETTER_AUTH_URL).origin) return error(403, "forbidden");
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return error(401, "unauthorized");
-  checkRedirect(clientId, redirectUri);
+  const clients = parsePassportClients(env.PASSPORT_CLIENTS);
+  checkRedirect(clients, clientId, redirectUri);
 
   const sub = session.user.id;
   let links = await appLinks(env.DB, sub);
-  // 食堂新用户没有 CoLiving 关联时，先记一条联系人（不是住房申请，也不是 owner），再放行。
-  if (clientId === "canteen" && !hasColiving(links) && session.user.emailVerified) {
-    const created = await provisionColivingMember(fetch, {
+  const client = clientById(clients, clientId);
+  // A client may fill a missing required link by calling its own provision URL.
+  if (client?.provision && client.requires && !hasLink(links, client.requires) && session.user.emailVerified) {
+    const created = await provisionLinkedMember(fetch, {
       serviceKey: env.LINK_SERVICE_KEY ?? "",
       email: session.user.email,
       name: session.user.name || null,
       sub,
+      url: client.provision.url,
+      externalIdPattern: client.provision.externalIdPattern,
     }).catch(() => null);
     if (created) {
-      await ensureLink(env.DB, { sub, app: "coliving", externalId: created.externalId });
+      await ensureLink(env.DB, { sub, app: client.provision.linkAs, externalId: created.externalId }, clients);
       links = await appLinks(env.DB, sub);
     }
   }
-  authorizeGate(clientId, links);
+  authorizeGate(clientId, links, clients);
   const code = randomBytes(32).toString("hex");
   const now = Date.now();
   await env.DB.prepare(`
@@ -195,12 +200,13 @@ async function authorize(auth: Auth, env: Env, request: Request, body: Record<st
 
 async function exchange(env: Env, body: Record<string, unknown>) {
   const { client_id: clientId, client_secret: secret, code, redirect_uri: redirectUri } = body;
-  const expected = clientId === "coliving" ? env.COLIVING_CLIENT_SECRET
-    : clientId === "canteen" ? env.CANTEEN_CLIENT_SECRET : undefined;
-  if (typeof secret !== "string" || !client_secret_ok(secret, expected)) return error(401, "invalid_client");
-  if (typeof clientId !== "string" || typeof code !== "string" || !code ||
-      typeof redirectUri !== "string") return error(400, "invalid_request");
-  checkRedirect(clientId, redirectUri);
+  const clients = parsePassportClients(env.PASSPORT_CLIENTS);
+  const secrets = parseClientSecrets(env.CLIENT_SECRETS);
+  if (typeof clientId !== "string" || typeof secret !== "string" || !clientSecretOk(clientId, secret, secrets)) {
+    return error(401, "invalid_client");
+  }
+  if (typeof code !== "string" || !code || typeof redirectUri !== "string") return error(400, "invalid_request");
+  checkRedirect(clients, clientId, redirectUri);
 
   const hash = sha256(code).toString("hex");
   const row = await env.DB.prepare(`
@@ -214,24 +220,25 @@ async function exchange(env: Env, body: Record<string, unknown>) {
     .bind(row.user_id).first<UserRow>();
   if (!user) return error(401, "invalid_code");
   const links = await appLinks(env.DB, user.id);
-  authorizeGate(clientId, links);
+  authorizeGate(clientId, links, clients);
 
   // The conditional update allows only one exchange, including concurrent requests.
   const now = Date.now();
+  const required = clientById(clients, clientId)?.requires ?? "";
   const consumed = await env.DB.prepare(`
     UPDATE auth_code SET consumed_at = ?1
     WHERE id = ?2 AND consumed_at IS NULL AND expires_at > ?1
-      AND (?3 <> 'canteen' OR EXISTS (
-        SELECT 1 FROM app_link WHERE user_id = ?4 AND app = 'coliving'
+      AND (?3 = '' OR EXISTS (
+        SELECT 1 FROM app_link WHERE user_id = ?4 AND app = ?3
       ))
     RETURNING id
-  `).bind(now, row.id, clientId, user.id).first();
+  `).bind(now, row.id, required, user.id).first();
   if (!consumed) {
     if (row.expires_at <= now) return error(410, "code_expired");
-    if (clientId === "canteen") authorizeGate(clientId, await appLinks(env.DB, user.id));
+    if (required) authorizeGate(clientId, await appLinks(env.DB, user.id), clients);
     return error(401, "invalid_code");
   }
-  return Response.json(snapshot(passportUser(user), links), { headers: { "Cache-Control": "no-store" } });
+  return Response.json(snapshot(passportUser(user), links, clients), { headers: { "Cache-Control": "no-store" } });
 }
 
 async function handle(request: Request, env: Env, ctx: ExecutionContext) {
@@ -288,12 +295,12 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext) {
           clientId: url.searchParams.get("client_id") ?? "",
           redirectUri: url.searchParams.get("redirect_uri") ?? "",
           state: url.searchParams.get("state") ?? "",
-        });
+        }, { name: env.PASSPORT_NAME, afterLoginUrl: env.PASSPORT_AFTER_LOGIN_URL });
       }
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return error(401, "unauthorized");
-      if (route === "quiz") return quizPage(location, query, env.QUIZ_LEARN_BASE_URL);
-      return consentPage(location, query, url.searchParams.get("client_id") ?? "", url.searchParams.get("scope") ?? "");
+      if (route === "quiz") return quizPage(location, query, env.QUIZ_LEARN_BASE_URL, env.PASSPORT_NAME);
+      return consentPage(location, query, url.searchParams.get("client_id") ?? "", url.searchParams.get("scope") ?? "", env.PASSPORT_NAME);
     }
   }
   if (request.method === "POST") {
@@ -308,7 +315,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext) {
         }
         const body = await jsonObject(request);
         if (!body) return error(400, "invalid_request");
-        if (path === "/v1/identity/links") return linkIdentity(env.DB, body);
+        if (path === "/v1/identity/links") return linkIdentity(env.DB, env, body);
         if (path === "/v1/connect/token") return exchange(env, body);
         const auth = createAuth(env, ctx);
         if (path === "/v1/connect/authorize") return authorize(auth, env, request, body);
@@ -325,8 +332,7 @@ export default {
       return await handle(request, env, ctx);
     } catch (cause) {
       if (cause instanceof PolicyError) {
-        const statuses = { forbidden: 403, canteen_requires_coliving: 403, not_found: 404, conflict: 409 };
-        return error(statuses[cause.code], cause.code);
+        return error(policyStatus(cause.code), cause.code);
       }
       return error(500, "internal_error");
     }

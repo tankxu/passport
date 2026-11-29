@@ -8,6 +8,9 @@
   "build": { "command": "node scripts/build-site-chrome.mjs", "watch_dir": "scripts" },
   "assets": { "directory": "./public" },
   "workers_dev": true,
+  // PASSPORT_CLIENTS, the quiz switch and mail branding are set on the deployed Worker, not here.
+  // Without keep_vars, every `wrangler deploy` would delete them and break sign-in for legacy clients.
+  "keep_vars": true,
   "observability": {
     "enabled": true,
     "logs": { "invocation_logs": false }
@@ -23,9 +26,6 @@
     "ENVIRONMENT": "development",
     "EMAIL_BACKEND": "resend",
     "BETTER_AUTH_URL": "https://4seas.xyz/passport",
-    "MAIL_FROM": "4Seas Passport <no-reply@idoris.ai>",
-    "QUIZ_REGISTRATION": "on",
-    "QUIZ_CLIENTS": "topic-research",
-    "QUIZ_LEARN_BASE_URL": "https://topic-research.pages.dev/"
+    "MAIL_FROM": "4Seas Passport <no-reply@idoris.ai>"
   }
 }

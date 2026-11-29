@@ -12,10 +12,10 @@ test("language negotiation uses supported browser preferences", () => {
 });
 
 test("language links carry the Passport mount and the entire application query", async () => {
-  const search = "?client_id=canteen&redirect_uri=https%3A%2F%2F4seas.xyz%2Fcanteen%2Fauth%2Fcallback&state=two%2Btwo";
+  const search = "?client_id=alpha&redirect_uri=https%3A%2F%2Falpha.example%2Fauth%2Fcallback&state=two%2Btwo";
   const response = signInPage({ language: "en", prefix: "/passport", route: "login", search }, "", {
-    clientId: "canteen",
-    redirectUri: "https://4seas.xyz/canteen/auth/callback",
+    clientId: "alpha",
+    redirectUri: "https://alpha.example/auth/callback",
     state: "two+two",
   });
   const html = await response.text();
@@ -36,8 +36,13 @@ test("verification email puts the complete code in the subject and on its own li
     assert.equal(message.subject, subject);
     assert.equal(message.text.split("\n")[2], "012345");
     assert.match(message.html, /<p dir="ltr" style="[^"]*36px[^"]*">012345<\/p>/);
-    assert.match(message.html, /coliving\/email\/4seas-logo\.png/);
+    assert.doesNotMatch(message.html, /<img /);
   }
+  const branded = signInCodeEmail("en", "012345", {
+    name: "Example", logoUrl: "https://cdn.example/logo.png", supportEmail: "help@example.com", footer: "Example",
+  });
+  assert.match(branded.html, /https:\/\/cdn\.example\/logo\.png/);
+  assert.match(branded.text, /help@example\.com/);
 });
 
 test("social buttons follow the authorization URL when automatic redirection is off", async () => {

@@ -1,10 +1,8 @@
-import { PolicyError, type ClientId } from "./clients.ts";
-
-export type App = ClientId;
+import { clientById, PolicyError, type PassportClient } from "./clients.ts";
 
 export interface AppLink {
   user_id: string;
-  app: App;
+  app: string;
   external_id: string;
 }
 
@@ -26,41 +24,53 @@ interface PassportUser {
   name: string | null;
 }
 
-export function hasColiving(links: readonly Pick<AppLink, "app">[]): boolean {
-  return links.some((link) => link.app === "coliving");
+export function hasLink(links: readonly Pick<AppLink, "app">[], app: string): boolean {
+  return links.some((link) => link.app === app);
 }
 
-export function authorizeGate(clientId: string, links: readonly Pick<AppLink, "app">[]): void {
-  if (clientId === "canteen" && !hasColiving(links)) {
-    throw new PolicyError("canteen_requires_coliving", "canteen requires a CoLiving registration");
-  }
+export function authorizeGate(
+  clientId: string,
+  links: readonly Pick<AppLink, "app">[],
+  clients: readonly PassportClient[],
+): void {
+  const required = clientById(clients, clientId)?.requires;
+  if (!required || hasLink(links, required)) return;
+  throw new PolicyError(
+    `${clientId}_requires_${required}`,
+    `${clientId} requires a ${required} registration`,
+  );
 }
 
-export function snapshot(user: PassportUser, links: readonly AppLink[]) {
+export function snapshot(user: PassportUser, links: readonly AppLink[], clients: readonly PassportClient[]) {
   const userLinks = links.filter((link) => link.user_id === user.id);
+  const allowed: Record<string, boolean> = {};
+  for (const client of clients) {
+    if (client.requires) allowed[`${client.id}_allowed`] = hasLink(userLinks, client.requires);
+  }
   return {
     sub: user.id,
     email: user.email,
     email_verified: user.emailVerified,
     display_name: user.name,
     apps: userLinks.map((link) => link.app).sort(),
-    canteen_allowed: hasColiving(userLinks),
+    ...allowed,
   };
 }
 
-function normalizeLink({ sub, app, externalId }: LinkRequest): AppLink {
-  if (app !== "coliving" && app !== "canteen") {
-    throw new PolicyError("not_found", "unknown app");
-  }
-  const external_id = externalId.trim();
+function normalizeLink(request: LinkRequest, clients: readonly PassportClient[]): AppLink {
+  if (!clientById(clients, request.app)) throw new PolicyError("not_found", "unknown app");
+  const external_id = request.externalId.trim();
   if (!external_id) throw new PolicyError("not_found", "external_id required");
-
-  return { user_id: sub, app, external_id };
+  return { user_id: request.sub, app: request.app, external_id };
 }
 
-function findExistingLink<T extends AppLink>(links: readonly T[], requested: AppLink): T | undefined {
+function findExistingLink<T extends AppLink>(
+  links: readonly T[],
+  requested: AppLink,
+  clients: readonly PassportClient[],
+): T | undefined {
   const userLinks = links.filter((link) => link.user_id === requested.user_id);
-  authorizeGate(requested.app, userLinks);
+  authorizeGate(requested.app, userLinks, clients);
 
   const taken = links.find((link) => link.app === requested.app && link.external_id === requested.external_id);
   if (taken && taken.user_id !== requested.user_id) {
@@ -74,9 +84,9 @@ function findExistingLink<T extends AppLink>(links: readonly T[], requested: App
   return existing;
 }
 
-export function linkApp(links: readonly AppLink[], request: LinkRequest): AppLink {
-  const requested = normalizeLink(request);
-  return findExistingLink(links, requested) ?? requested;
+export function linkApp(links: readonly AppLink[], request: LinkRequest, clients: readonly PassportClient[]): AppLink {
+  const requested = normalizeLink(request, clients);
+  return findExistingLink(links, requested, clients) ?? requested;
 }
 
 interface D1Statement<Statement> {
@@ -91,25 +101,27 @@ interface D1Database<Statement> {
 export async function ensureLink<Statement extends D1Statement<Statement>>(
   db: D1Database<Statement>,
   request: LinkRequest,
+  clients: readonly PassportClient[],
 ): Promise<StoredLink> {
-  const requested = normalizeLink(request);
+  const requested = normalizeLink(request, clients);
   const { user_id, app, external_id } = requested;
+  const required = clientById(clients, app)?.requires ?? "";
   const insert = db.prepare(`
     INSERT INTO app_link (id, user_id, app, external_id, created_at)
     SELECT ?1, ?2, ?3, ?4, ?5
-    WHERE ?3 <> 'canteen' OR EXISTS (
-      SELECT 1 FROM app_link WHERE user_id = ?2 AND app = 'coliving'
+    WHERE ?6 = '' OR EXISTS (
+      SELECT 1 FROM app_link WHERE user_id = ?2 AND app = ?6
     )
     ON CONFLICT DO NOTHING
-  `).bind(crypto.randomUUID(), user_id, app, external_id, Date.now());
+  `).bind(crypto.randomUUID(), user_id, app, external_id, Date.now(), required);
   const read = db.prepare(`
     SELECT id, user_id, app, external_id, created_at FROM app_link
-    WHERE (user_id = ?1 AND app IN ('coliving', ?2)) OR (app = ?2 AND external_id = ?3)
-  `).bind(user_id, app, external_id);
+    WHERE (user_id = ?1 AND (app = ?2 OR app = ?3)) OR (app = ?2 AND external_id = ?4)
+  `).bind(user_id, app, required || app, external_id);
 
   const [, readResult] = await db.batch<StoredLink>([insert, read]);
   if (!readResult) throw new Error("app_link query returned no result");
-  const existing = findExistingLink(readResult.results, requested);
+  const existing = findExistingLink(readResult.results, requested, clients);
   if (!existing) throw new Error("app_link insert did not produce a row");
   return existing;
 }
