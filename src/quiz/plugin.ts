@@ -16,7 +16,7 @@ export function quizMode(value: string | undefined): QuizMode {
   return value?.trim().toLowerCase() === "on" ? "on" : "off";
 }
 
-/** QUIZ_CLIENTS=topic-research,other-site */
+/** QUIZ_CLIENTS=one-client,another-client */
 export function quizClients(value: string | undefined): Set<string> {
   return new Set((value ?? "").split(",").map((id) => id.trim()).filter(Boolean));
 }

@@ -1,6 +1,6 @@
 # 4Seas Passport
 
-Better Auth on Cloudflare Workers and D1. CoLiving and the canteen are clients. They keep their own sessions and store only `sub`.
+Better Auth on Cloudflare Workers and D1. Relying parties keep their own sessions and store only `sub`. Legacy `/v1/connect` clients, their callback URLs, and any quiz gate are deployment settings (`PASSPORT_CLIENTS`, `CLIENT_SECRETS`, `QUIZ_REGISTRATION`, `QUIZ_CLIENTS`). `CLIENT_SECRETS` is a Worker secret, a JSON object of client id to client secret. None of them are set in this repository.
 
 The previous FastAPI service is in `archive/fastapi/`. The live service at `https://4seas.xyz/passport` runs on the `passport-auth` Worker.
 
@@ -30,7 +30,7 @@ For local provider testing, use OAuth clients with callbacks at `http://127.0.0.
 
 ## Quiz gate for selected apps
 
-Some apps (topic-research) want new members to pass a short quiz before they can use the app. Passport supports this per OAuth/OIDC client. It is off by default.
+An OAuth client can require a short quiz before its first authorization. This is off unless the deployment sets `QUIZ_REGISTRATION=on`.
 
 **With the switch off, nothing changes.** The quiz plugin is not registered, no `/quiz` page or endpoint exists, and no quiz table or new column is read or written. This code runs on the current production schema without migration `0002`. User rows, sessions, OIDC claims, the login and consent pages, CoLiving, canteen and the legacy passcode/connect APIs behave exactly as on `main` (see `src/quiz/flow.test.ts`, which runs these flows against `main`'s schema).
 
@@ -39,9 +39,9 @@ Some apps (topic-research) want new members to pass a short quiz before they can
 | Variable | Meaning |
 | --- | --- |
 | `QUIZ_REGISTRATION` | Master switch. Only `on` enables the quiz. Anything else, or unset, is off. |
-| `QUIZ_CLIENTS` | Comma-separated OAuth client IDs that require a pass, e.g. the topic-research client ID. Empty means no client is gated. |
+| `QUIZ_CLIENTS` | Comma-separated OAuth client IDs that require a pass. Empty means no client is gated. |
 | `QUIZ_QUESTIONS`, `QUIZ_PASS_SCORE` | Optional, default 3 and 2. |
-| `QUIZ_LEARN_BASE_URL` | Optional base for the bank's relative "learn more" links, for example `https://topic-research.pages.dev/`. |
+| `QUIZ_LEARN_BASE_URL` | Optional base for the bank's relative "learn more" links. |
 
 The quiz logic is the standalone module in `packages/quiz-gate/`. `src/quiz/` holds the Better Auth plugin (`/quiz/status`, `/quiz/start`, `/quiz/submit`, all requiring a session) and the `postLogin` check.
 

@@ -1,47 +1,51 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkRedirect, client_secret_ok, clientSecretOk } from "./clients.ts";
-import { authorizeGate, hasColiving, linkApp, snapshot } from "./links.ts";
+import { checkRedirect, client_secret_ok, clientSecretOk, parseClientSecrets, parsePassportClients, type PassportClient } from "./clients.ts";
+import { authorizeGate, hasLink, linkApp, snapshot } from "./links.ts";
 
-const coliving = linkApp([], { sub: "user-1", app: "coliving", externalId: "resident-1" });
-const canteenRequest = { sub: "user-1", app: "canteen", externalId: "diner-1" };
-const requiresColiving = {
-  code: "canteen_requires_coliving",
-  message: "canteen requires a CoLiving registration",
+const clients: PassportClient[] = [
+  { id: "alpha", redirects: ["https://alpha.example/callback"] },
+  {
+    id: "beta",
+    redirects: ["https://beta.example/callback"],
+    requires: "alpha",
+  },
+];
+const alpha = linkApp([], { sub: "user-1", app: "alpha", externalId: "resident-1" }, clients);
+const betaRequest = { sub: "user-1", app: "beta", externalId: "diner-1" };
+const requiresAlpha = {
+  code: "beta_requires_alpha",
+  message: "beta requires a alpha registration",
 };
 
-test("blocks canteen authorization and linking without CoLiving for the same sub", () => {
-  const otherUserLink = { ...coliving, user_id: "user-2" };
-  assert.equal(hasColiving([]), false);
-  assert.throws(() => authorizeGate("canteen", []), requiresColiving);
-  assert.throws(() => linkApp([otherUserLink], canteenRequest), requiresColiving);
-  assert.doesNotThrow(() => authorizeGate("coliving", []));
+test("blocks beta authorization and linking without alpha for the same sub", () => {
+  const otherUserLink = { ...alpha, user_id: "user-2" };
+  assert.equal(hasLink([], "alpha"), false);
+  assert.throws(() => authorizeGate("beta", [], clients), requiresAlpha);
+  assert.throws(() => linkApp([otherUserLink], betaRequest, clients), requiresAlpha);
+  assert.doesNotThrow(() => authorizeGate("alpha", [], clients));
 });
 
-test("allows canteen authorization and linking with CoLiving for the same sub", () => {
-  assert.equal(hasColiving([coliving]), true);
-  assert.doesNotThrow(() => authorizeGate("canteen", [coliving]));
-  const canteen = linkApp([coliving], { ...canteenRequest, externalId: " diner-1 " });
-  assert.deepEqual(canteen, { user_id: "user-1", app: "canteen", external_id: "diner-1" });
-  assert.equal(linkApp([coliving, canteen], canteenRequest), canteen);
+test("allows beta authorization and linking with alpha for the same sub", () => {
+  assert.equal(hasLink([alpha], "alpha"), true);
+  assert.doesNotThrow(() => authorizeGate("beta", [alpha], clients));
+  const beta = linkApp([alpha], { ...betaRequest, externalId: " diner-1 " }, clients);
+  assert.deepEqual(beta, { user_id: "user-1", app: "beta", external_id: "diner-1" });
+  assert.equal(linkApp([alpha, beta], betaRequest, clients), beta);
 });
 
 test("accepts only exact redirects registered to a known client", () => {
-  assert.doesNotThrow(() => checkRedirect("coliving", "https://4seas.xyz/coliving/auth/callback"));
-  assert.doesNotThrow(() => checkRedirect("canteen", "https://4seas.xyz/canteen/auth/callback"));
-  assert.throws(() => checkRedirect("canteen", "https://healthyliving-admin.jhfnetboy.workers.dev/auth/callback"), {
+  assert.doesNotThrow(() => checkRedirect(clients, "alpha", "https://alpha.example/callback"));
+  assert.doesNotThrow(() => checkRedirect(clients, "beta", "https://beta.example/callback"));
+  assert.throws(() => checkRedirect(clients, "beta", "https://other.example/auth/callback"), {
     code: "forbidden",
     message: "redirect_uri is not registered",
   });
-  assert.throws(() => checkRedirect("canteen", "https://healthyliving-admin.jhfnetboy.workers.dev/canteen/auth/callback"), {
+  assert.throws(() => checkRedirect(clients, "beta", "https://beta.example/callback/"), {
     code: "forbidden",
     message: "redirect_uri is not registered",
   });
-  assert.throws(() => checkRedirect("canteen", "https://4seas.xyz/canteen/auth/callback/"), {
-    code: "forbidden",
-    message: "redirect_uri is not registered",
-  });
-  assert.throws(() => checkRedirect("toString", "https://4seas.xyz/canteen/auth/callback"), {
+  assert.throws(() => checkRedirect(clients, "toString", "https://beta.example/callback"), {
     code: "forbidden",
     message: "unknown client",
   });
@@ -55,37 +59,48 @@ test("rejects blank or missing secrets on either side", () => {
 });
 
 test("rejects matching published development secrets and change-me prefixes", () => {
-  for (const clientId of ["coliving", "canteen"]) {
-    const publishedDefault = ["dev", clientId, "secret"].join("-");
-    assert.equal(client_secret_ok(publishedDefault, ` ${publishedDefault} `), false);
-  }
+  assert.equal(client_secret_ok("dev-coliving-secret", " dev-coliving-secret "), false);
+  assert.equal(client_secret_ok("dev-canteen-secret", "dev-canteen-secret"), false);
   assert.equal(client_secret_ok("change-me-example", "change-me-example"), false);
 });
 
 test("matches a configured secret only for the selected client", () => {
-  const secrets = { colivingSecret: "fixture-a", canteenSecret: "fixture-b" };
-  assert.equal(clientSecretOk("coliving", " fixture-a ", secrets), true);
-  assert.equal(clientSecretOk("coliving", "fixture-b", secrets), false);
-  assert.equal(clientSecretOk("canteen", "fixture-b", secrets), true);
+  const secrets = parseClientSecrets(JSON.stringify({ alpha: "fixture-a", beta: "fixture-b", extra: "fixture-c" }));
+  assert.equal(clientSecretOk("alpha", " fixture-a ", secrets), true);
+  assert.equal(clientSecretOk("alpha", "fixture-b", secrets), false);
+  assert.equal(clientSecretOk("beta", "fixture-b", secrets), true);
+  assert.equal(clientSecretOk("extra", "fixture-c", secrets), true);
+  assert.equal(clientSecretOk("beta", "fixture-b", parseClientSecrets(JSON.stringify({ alpha: "fixture-a" }))), false);
+  assert.equal(clientSecretOk("alpha", "fixture-a", parseClientSecrets(undefined)), false);
+  assert.equal(clientSecretOk("alpha", "fixture-a", parseClientSecrets("{")), false);
+  assert.equal(clientSecretOk("alpha", "fixture-a", parseClientSecrets("[]")), false);
+  assert.equal(clientSecretOk("alpha", "fixture-a", parseClientSecrets(JSON.stringify({ alpha: 1, beta: "fixture-b" }))), false);
+});
+
+test("PASSPORT_CLIENTS is empty until configured and rejects a client that requires itself", () => {
+  assert.deepEqual(parsePassportClients(undefined), []);
+  assert.deepEqual(parsePassportClients("  "), []);
+  assert.deepEqual(parsePassportClients(JSON.stringify([{ id: "alpha", redirects: ["https://alpha.example/callback"], secretVar: "IGNORED" }])), clients.slice(0, 1));
+  assert.throws(() => parsePassportClients(JSON.stringify([{ ...clients[0], requires: "alpha" }])), /cannot require itself/);
 });
 
 test("rejects both kinds of external ID conflict", () => {
-  assert.throws(() => linkApp([coliving], { sub: "user-2", app: "coliving", externalId: "resident-1" }), {
+  assert.throws(() => linkApp([alpha], { sub: "user-2", app: "alpha", externalId: "resident-1" }, clients), {
     code: "conflict",
     message: "external id already linked to another sub",
   });
-  assert.throws(() => linkApp([coliving], { sub: "user-1", app: "coliving", externalId: "resident-2" }), {
+  assert.throws(() => linkApp([alpha], { sub: "user-1", app: "alpha", externalId: "resident-2" }, clients), {
     code: "conflict",
     message: "this sub is already linked to another id in that app",
   });
 });
 
 test("rejects unknown apps and blank external IDs", () => {
-  assert.throws(() => linkApp([], { ...canteenRequest, app: "unknown" }), {
+  assert.throws(() => linkApp([], { ...betaRequest, app: "unknown" }, clients), {
     code: "not_found",
     message: "unknown app",
   });
-  assert.throws(() => linkApp([], { ...canteenRequest, externalId: " " }), {
+  assert.throws(() => linkApp([], { ...betaRequest, externalId: " " }, clients), {
     code: "not_found",
     message: "external_id required",
   });
@@ -93,15 +108,15 @@ test("rejects unknown apps and blank external IDs", () => {
 
 test("builds a sorted identity snapshot scoped to the Better Auth ID", () => {
   const user = { id: "user-1", email: "user@example.test", emailVerified: false, name: "Test User" };
-  const otherUserLink = { ...coliving, user_id: "user-2" };
-  const canteen = linkApp([coliving], canteenRequest);
-  assert.deepEqual(snapshot(user, [otherUserLink, coliving, canteen]), {
+  const otherUserLink = { ...alpha, user_id: "user-2" };
+  const beta = linkApp([alpha], betaRequest, clients);
+  assert.deepEqual(snapshot(user, [otherUserLink, alpha, beta], clients), {
     sub: "user-1",
     email: "user@example.test",
     email_verified: false,
     display_name: "Test User",
-    apps: ["canteen", "coliving"],
-    canteen_allowed: true,
+    apps: ["alpha", "beta"],
+    beta_allowed: true,
   });
-  assert.equal(snapshot(user, [otherUserLink]).canteen_allowed, false);
+  assert.equal(snapshot(user, [otherUserLink], clients).beta_allowed, false);
 });

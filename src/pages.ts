@@ -13,7 +13,7 @@ type PageLocation = {
   search: string;
 };
 
-function page(location: PageLocation, title: string, query: string, content: string, script: string, attrs = "", subtitle = "", style = "") {
+function page(location: PageLocation, title: string, query: string, content: string, script: string, attrs = "", subtitle = "", style = "", productName = "Passport") {
   const nonce = crypto.randomUUID();
   const { language, prefix, route, search } = location;
   const languages = LANGUAGES.map(({ code, label }) => ({
@@ -24,7 +24,7 @@ function page(location: PageLocation, title: string, query: string, content: str
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)} · 4Seas Passport</title>
+<title>${escapeHtml(title)} · ${escapeHtml(productName)}</title>
 <link rel="stylesheet" href="${assetBase}/style.css?v=${VERSION}">
 <style nonce="${nonce}">
   :root{color-scheme:light;--bg:#f8f9fa;--fg:#212529;--muted:#6c757d;--line:#dee2e6;--card:#fff}
@@ -75,7 +75,7 @@ ${renderHeader({ assetBase, locale: language, languages })}
 <main class="passport-card" data-oauth-query="${escapeHtml(query)}" ${attrs}>
 <div class="passport-content">
 <div class="intro">
-<p class="passport-brand"><img src="/passport/brand-mark.jpg" width="24" height="24" alt="">4Seas Passport</p>
+<p class="passport-brand"><img src="/passport/brand-mark.jpg" width="24" height="24" alt="">${escapeHtml(productName)}</p>
 <h1>${escapeHtml(title)}</h1>
 ${subtitle ? `<p class="sub">${escapeHtml(subtitle)}</p>` : ""}
 </div>
@@ -147,6 +147,7 @@ export function signInPage(
   location: PageLocation,
   query: string,
   legacy: { clientId: string; redirectUri: string; state: string },
+  brand: { name?: string; afterLoginUrl?: string } = {},
 ) {
   const copy = pageCopy[location.language];
   const attrs = `data-client-id="${escapeHtml(legacy.clientId)}" data-redirect-uri="${escapeHtml(legacy.redirectUri)}" data-state="${escapeHtml(legacy.state)}"`;
@@ -172,8 +173,7 @@ const legacy = {
   state: mainEl.dataset.state || "",
 };
 const hasLegacyRequest = !oauthQuery && Boolean(legacy.clientId && legacy.redirectUri && legacy.state);
-// CoLiving sets its own session via this round trip before opening the profile.
-const profileSignInURL = "https://4seas.xyz/coliving/auth/passport?locale=en&next=%2Fen%2Fprofile";
+const afterLoginUrl = ${JSON.stringify(brand.afterLoginUrl?.trim() || "")};
 async function continueLegacy() {
   const response = await fetch(prefix + "/v1/connect/authorize", {
     method: "POST",
@@ -187,7 +187,7 @@ async function continueLegacy() {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const code = payload.code || payload.error?.code;
-    if (code === "canteen_requires_coliving") throw new FeedbackError(copy.colivingRequired);
+    if (typeof code === "string" && code.includes("_requires_")) throw new FeedbackError(copy.requirementUnmet);
     throw new FeedbackError(copy.cannotReturn);
   }
   const url = new URL(payload.redirect_to, window.location.origin);
@@ -199,8 +199,10 @@ async function finishLogin(result) {
     await continueLegacy();
   } else if (oauthQuery || result.redirect === true) {
     finish(result, copy.signedIn);
+  } else if (afterLoginUrl) {
+    window.location.assign(afterLoginUrl);
   } else {
-    window.location.assign(profileSignInURL);
+    showStatus(copy.signedIn);
   }
 }
 const requestForm = document.querySelector("#request-code");
@@ -237,7 +239,7 @@ for (const button of document.querySelectorAll("[data-provider]")) {
   button.addEventListener("click", () => act(button, async () => {
     const result = await api("/sign-in/social", {
       provider: button.dataset.provider,
-      callbackURL: hasLegacyRequest || oauthQuery ? window.location.href : profileSignInURL,
+      callbackURL: hasLegacyRequest || oauthQuery || !afterLoginUrl ? window.location.href : afterLoginUrl,
       disableRedirect: true,
       ...oauth,
     });
@@ -254,10 +256,10 @@ passkey.addEventListener("click", () => act(passkey, async () => {
   const credential = await navigator.credentials.get({ publicKey });
   if (!credential) throw new FeedbackError(copy.passkeyCanceled);
   await finishLogin(await api("/passkey/verify-authentication", { response: credential.toJSON(), ...oauth }));
-}));`, attrs, copy.subtitle);
+}));`, attrs, copy.subtitle, "", brand.name?.trim() || "Passport");
 }
 
-export function consentPage(location: PageLocation, query: string, client: string, scope: string) {
+export function consentPage(location: PageLocation, query: string, client: string, scope: string, productName = "Passport") {
   const copy = pageCopy[location.language];
   return page(location, copy.consent, query, `
 <dl>
@@ -276,7 +278,7 @@ document.querySelector("#consent").addEventListener("submit", (event) => {
       oauth_query: oauthQuery,
     }), copy.consentDone);
   });
-});`);
+});`, "", "", "", productName);
 }
 
 /** Post-login quiz for OAuth clients listed in QUIZ_CLIENTS. Only served when QUIZ_REGISTRATION=on. */
@@ -297,7 +299,7 @@ const quizStyle = `
   .quiz-review p{margin:4px 0;font-size:14px;color:var(--muted);line-height:1.5}
   .quiz-review a{color:#005040}`;
 
-export function quizPage(location: PageLocation, query: string, learnBase = "") {
+export function quizPage(location: PageLocation, query: string, learnBase = "", productName = "Passport") {
   const copy = quizCopy[location.language];
   const base = learnBase.trim() ? learnBase.trim().replace(/\/*$/, "/") : "";
   return page(location, copy.quizTitle, query, `
@@ -444,5 +446,5 @@ quizForm.addEventListener("submit", (event) => {
 continueForm.addEventListener("submit", (event) => {
   event.preventDefault();
   act(event.submitter, continueAuthorization);
-});`, "", "", quizStyle);
+});`, "", "", quizStyle, productName);
 }

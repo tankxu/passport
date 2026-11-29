@@ -42,7 +42,7 @@ function setup(options: { mode?: "off" | "on"; schema?: "main" | "full"; clients
   const d1 = SqliteD1.migrated(schema === "main" ? { before: "0002" } : {});
   if (schema === "full") d1.sqlite.exec(bankSeedSql(bank));
   const pending: Promise<unknown>[] = [];
-  const env: Env = {
+  const env = {
     DB: d1.asD1(),
     ENVIRONMENT: "test",
     EMAIL_BACKEND: "resend",
@@ -50,11 +50,15 @@ function setup(options: { mode?: "off" | "on"; schema?: "main" | "full"; clients
     BETTER_AUTH_URL: SITE,
     BETTER_AUTH_SECRET: "integration-test-secret-0123456789abcdef",
     MAIL_FROM: "Passport Test <no-reply@example.test>",
-    COLIVING_CLIENT_SECRET: "coliving-test-secret",
+    CLIENT_SECRETS: JSON.stringify({ alpha: "alpha-test-secret", beta: "beta-test-secret" }),
+    PASSPORT_CLIENTS: JSON.stringify([
+      { id: "alpha", redirects: ["https://alpha.example/auth/callback"] },
+      { id: "beta", redirects: ["https://beta.example/auth/callback"], requires: "alpha" },
+    ]),
     LINK_SERVICE_KEY: "link-test-key",
     ...(mode === "on" ? { QUIZ_REGISTRATION: "on" } : {}),
     ...(options.clients !== undefined ? { QUIZ_CLIENTS: options.clients } : {}),
-  };
+  } as Env;
   const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p), passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
 
   class Browser {
@@ -207,19 +211,43 @@ test("off, main schema: OIDC clients get codes and standard claims only, even if
   assert.ok(!Object.keys(idClaims).some((key) => key.includes("quiz") || key.includes("registration")));
 });
 
-test("off, main schema: CoLiving link, legacy authorize and token exchange work", async () => {
+test("off, main schema: legacy link, authorize and token exchange work", async () => {
   const { Browser, signIn, userRow } = setup({ mode: "off", schema: "main" });
-  const linked = await new Browser().request("/v1/identity/links", { email: "resident@example.test", app: "coliving", external_id: "r-1" }, { "X-Service-Key": "link-test-key" });
+  const linked = await new Browser().request("/v1/identity/links", { email: "resident@example.test", app: "alpha", external_id: "r-1" }, { "X-Service-Key": "link-test-key" });
   assert.equal(linked.status, 200, linked.text);
   assert.deepEqual(Object.keys(userRow("resident@example.test")!), MAIN_USER_COLUMNS);
   const { browser } = await signIn("resident@example.test");
-  const authorized = await browser.request("/v1/connect/authorize", { client_id: "coliving", redirect_uri: "https://4seas.xyz/coliving/auth/callback", state: "st" });
+  const authorized = await browser.request("/v1/connect/authorize", { client_id: "alpha", redirect_uri: "https://alpha.example/auth/callback", state: "st" });
   assert.equal(authorized.status, 200, authorized.text);
   const exchanged = await new Browser().request("/v1/connect/token", {
-    client_id: "coliving", client_secret: "coliving-test-secret", code: authorized.json.code, redirect_uri: "https://4seas.xyz/coliving/auth/callback",
+    client_id: "alpha", client_secret: "alpha-test-secret", code: authorized.json.code, redirect_uri: "https://alpha.example/auth/callback",
   });
   assert.equal(exchanged.status, 200, exchanged.text);
   assert.equal(exchanged.json.sub, authorized.json.sub);
+});
+
+test("token exchange rejects a bad secret map without blocking another client", async () => {
+  const ctx = setup({ mode: "off", schema: "main" });
+  const linked = await new ctx.Browser().request("/v1/identity/links", { email: "resident@example.test", app: "alpha", external_id: "r-1" }, { "X-Service-Key": "link-test-key" });
+  assert.equal(linked.status, 200, linked.text);
+  const { browser } = await ctx.signIn("resident@example.test");
+  const authorized = await browser.request("/v1/connect/authorize", { client_id: "alpha", redirect_uri: "https://alpha.example/auth/callback", state: "st" });
+  assert.equal(authorized.status, 200, authorized.text);
+  const token = {
+    client_id: "alpha", client_secret: "alpha-test-secret", code: authorized.json.code, redirect_uri: "https://alpha.example/auth/callback",
+  };
+  ctx.env.CLIENT_SECRETS = "{";
+  const broken = await new ctx.Browser().request("/v1/connect/token", token);
+  assert.equal(broken.status, 401);
+  assert.equal(broken.json.code, "invalid_client");
+  ctx.env.CLIENT_SECRETS = JSON.stringify({ alpha: "alpha-test-secret" });
+  const borrowed = await new ctx.Browser().request("/v1/connect/token", {
+    client_id: "beta", client_secret: "alpha-test-secret", code: authorized.json.code, redirect_uri: "https://beta.example/auth/callback",
+  });
+  assert.equal(borrowed.status, 401);
+  assert.equal(borrowed.json.code, "invalid_client");
+  const exchanged = await new ctx.Browser().request("/v1/connect/token", token);
+  assert.equal(exchanged.status, 200, exchanged.text);
 });
 
 test("off, main schema: legacy passcode API works", async () => {
@@ -354,15 +382,15 @@ test("on with an empty QUIZ_CLIENTS: no client is gated", async () => {
   assert.ok((await ctx.authorize(browser, client)).code);
 });
 
-test("on: CoLiving, canteen links and the legacy passcode API are unaffected", async () => {
+test("on: legacy links and the passcode API are unaffected", async () => {
   const { Browser, signIn, codeFor } = setup({ clients: "topic-research" });
-  const linked = await new Browser().request("/v1/identity/links", { email: "resident@example.test", app: "coliving", external_id: "r-1" }, { "X-Service-Key": "link-test-key" });
+  const linked = await new Browser().request("/v1/identity/links", { email: "resident@example.test", app: "alpha", external_id: "r-1" }, { "X-Service-Key": "link-test-key" });
   assert.equal(linked.status, 200);
   const { browser } = await signIn("resident@example.test");
-  const authorized = await browser.request("/v1/connect/authorize", { client_id: "coliving", redirect_uri: "https://4seas.xyz/coliving/auth/callback", state: "st" });
+  const authorized = await browser.request("/v1/connect/authorize", { client_id: "alpha", redirect_uri: "https://alpha.example/auth/callback", state: "st" });
   assert.equal(authorized.status, 200, authorized.text);
   const exchanged = await new Browser().request("/v1/connect/token", {
-    client_id: "coliving", client_secret: "coliving-test-secret", code: authorized.json.code, redirect_uri: "https://4seas.xyz/coliving/auth/callback",
+    client_id: "alpha", client_secret: "alpha-test-secret", code: authorized.json.code, redirect_uri: "https://alpha.example/auth/callback",
   });
   assert.equal(exchanged.status, 200);
   const api = new Browser();

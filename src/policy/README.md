@@ -1,9 +1,7 @@
-# 食堂与 CoLiving 登录规则
+# 旧版 connect 客户端
 
-`sub` 使用 Better Auth 的用户 ID。只有同一个 `sub` 已关联 CoLiving，才允许食堂登录或建立食堂关联。调用 `authorizeGate` 时，传入当前 `sub` 的关联记录。
+客户端来自环境变量 `PASSPORT_CLIENTS`（JSON 数组）。不设置就没有任何客户端。每一项是 `{ id, redirects, requires?, provision? }`。密钥只放在 Worker secret `CLIENT_SECRETS` 里，值是一个 JSON 对象，键是客户 id，值是该客户的 `client_secret`。多出来的键会被忽略。整段缺失、不是对象或不是合法 JSON 时，所有客户的换票都返回 401。某个 id 没有字符串密钥时，只拒绝那一个客户。不要把 `CLIENT_SECRETS` 写进 wrangler 的 `vars`。
 
-`snapshot` 从 Better Auth 读取邮箱、邮箱验证状态和显示名称，并根据当前用户的关联计算 `apps` 和 `canteen_allowed`。`ensureLink` 使用 `schema.sql` 中的 D1 表，重复关联相同的外部 ID 时返回已有记录。`created_at` 使用 Unix 毫秒时间戳。
+`requires` 表示这个客户端只有在同一个 `sub` 已经关联了另一个客户端时才能授权或建关联。令牌响应里会带 `<id>_allowed`。`provision` 是授权时若缺少该关联，就用 `LINK_SERVICE_KEY` 去叫的 URL。
 
-客户端密钥由调用方通过 `colivingSecret` 和 `canteenSecret` 提供。Worker 需启用 `nodejs_compat`，以使用 `node:crypto` 比较密钥。
-
-Passkey 可选，由 Worker 分支上的 Better Auth passkey 插件负责。此模块只负责登录准入，WebAuthn 由插件实现。
+`sub` 使用 Better Auth 的用户 ID。`snapshot` 读取邮箱、验证状态和显示名称。`ensureLink` 使用 `schema.sql` 里的 D1 表。Worker 需启用 `nodejs_compat`，以使用 `node:crypto` 比较密钥。
