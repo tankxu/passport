@@ -289,8 +289,9 @@ const legacy = {
   state: mainEl.dataset.state || "",
 };
 const hasLegacyRequest = !oauthQuery && Boolean(legacy.clientId && legacy.redirectUri && legacy.state);
+const afterLoginUrl = ${scriptJson(afterLogin)};
 // Where a plain sign-in lands: the page that sent the user here, or the configured URL.
-const landingURL = mainEl.dataset.next || ${scriptJson(afterLogin)};
+const landingURL = mainEl.dataset.next || afterLoginUrl;
 ${passkeyScript}
 async function continueLegacy() {
   const response = await fetch(prefix + "/v1/connect/authorize", {
