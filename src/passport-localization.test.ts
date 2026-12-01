@@ -48,7 +48,7 @@ test("verification email puts the complete code in the subject and on its own li
 test("social buttons follow the authorization URL when automatic redirection is off", async () => {
   const response = signInPage({ language: "en", prefix: "/passport", route: "login", search: "" }, "", {
     clientId: "", redirectUri: "", state: "",
-  });
+  }, { afterLoginUrl: "https://app.example/home" });
   const html = await response.text();
   const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script);
@@ -82,6 +82,8 @@ test("social buttons follow the authorization URL when automatic redirection is 
       assert.equal(path, "/passport/api/auth/sign-in/social");
       const body = JSON.parse(options.body);
       assert.equal(body.disableRedirect, true);
+      // A plain sign-in returns through the passkey offer, then to the after-login URL.
+      assert.equal(body.callbackURL, `/passport/en/account?setup=1&next=${encodeURIComponent("https://app.example/home")}`);
       return Response.json({ redirect: false, url: destinations[body.provider] });
     },
   });

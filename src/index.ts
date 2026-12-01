@@ -6,7 +6,8 @@ import {
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { AUTH_PATH, authHandlerPath, authRouteBase, createAuth, normalizeEmail, SEND_OTP, SIGN_IN_OTP, type Env } from "./auth.ts";
 import { passportLanguage, preferredLanguage } from "./locale.ts";
-import { consentPage, quizPage, signInPage } from "./pages.ts";
+import { sameOriginNext } from "./next.ts";
+import { accountPage, afterLoginTarget, consentPage, quizPage, signInPage } from "./pages.ts";
 import { quizMode } from "./quiz/plugin.ts";
 import { checkRedirect, clientById, clientSecretOk, parseClientSecrets, parsePassportClients, PolicyError, policyStatus } from "./policy/clients.ts";
 import { authorizeGate, ensureLink, hasLink, snapshot, type AppLink } from "./policy/links.ts";
@@ -273,7 +274,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext) {
     if (path === "/.well-known/openid-configuration" || path === AUTH_PATH + "/.well-known/openid-configuration") {
       return oauthProviderOpenIdConfigMetadata(createAuth(env, ctx))(request);
     }
-    const pageRoute = /^\/(?:(en|zh|th)\/)?(sign-in|login|consent|quiz)\/?$/.exec(path);
+    const pageRoute = /^\/(?:(en|zh|th)\/)?(sign-in|login|consent|quiz|account)\/?$/.exec(path);
     if (pageRoute) {
       const [, locale, route] = pageRoute;
       if (route === "quiz" && quizMode(env.QUIZ_REGISTRATION) !== "on") return error(404, "not_found");
@@ -290,14 +291,30 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext) {
           !(await verifyOAuthQueryParams(query, (await auth.$context).secret))) {
         return error(400, "invalid_oauth_query");
       }
-      if (route !== "consent" && route !== "quiz") {
+      const next = sameOriginNext(url.searchParams.get("next"), env.BETTER_AUTH_URL);
+      if (route === "sign-in" || route === "login") {
         return signInPage(location, signed ? query : "", {
           clientId: url.searchParams.get("client_id") ?? "",
           redirectUri: url.searchParams.get("redirect_uri") ?? "",
           state: url.searchParams.get("state") ?? "",
-        }, { name: env.PASSPORT_NAME, afterLoginUrl: env.PASSPORT_AFTER_LOGIN_URL });
+        }, { name: env.PASSPORT_NAME, afterLoginUrl: env.PASSPORT_AFTER_LOGIN_URL }, signed ? "" : next);
       }
       const session = await auth.api.getSession({ headers: request.headers });
+      if (route === "account") {
+        const base = `${location.prefix}${locale ? `/${locale}` : ""}`;
+        const signIn = `${base}/login?next=${encodeURIComponent(incoming.pathname + incoming.search)}`;
+        if (!session) return Response.redirect(new URL(signIn, incoming).href, 302);
+        const setup = url.searchParams.get("setup") === "1";
+        const account = `${base}/account`;
+        const back = next || afterLoginTarget(env.PASSPORT_AFTER_LOGIN_URL);
+        // The offer after a first social sign-in is skipped once the user has a passkey.
+        if (setup) {
+          const passkeys = await env.DB.prepare('SELECT COUNT(*) AS n FROM "passkey" WHERE "userId" = ?')
+            .bind(session.user.id).first<number>("n");
+          if (passkeys) return Response.redirect(new URL(back || account, incoming).href, 302);
+        }
+        return accountPage(location, { id: session.user.id, email: session.user.email }, { setup, next: back, signIn, account, name: env.PASSPORT_NAME });
+      }
       if (!session) return error(401, "unauthorized");
       if (route === "quiz") return quizPage(location, query, env.QUIZ_LEARN_BASE_URL, env.PASSPORT_NAME);
       return consentPage(location, query, url.searchParams.get("client_id") ?? "", url.searchParams.get("scope") ?? "", env.PASSPORT_NAME);
