@@ -221,7 +221,13 @@ export function createAuth(env: Env, ctx: ExecutionContext) {
           })());
         },
       }),
-      passkey({ rpID: url.hostname, origin: url.origin, rpName: env.PASSPORT_NAME?.trim() || "Passport" }),
+      // No sign-up by passkey: one is only added to an account that is already signed in.
+      passkey({
+        rpID: url.hostname,
+        origin: url.origin,
+        rpName: env.PASSPORT_NAME?.trim() || "Passport",
+        registration: { requireSession: true },
+      }),
     ],
     disabledPaths: [
       "/token",
