@@ -24,7 +24,7 @@ class Stub {
 
 const SELECTORS = ["#status", ".passport-card", "#sign-in-methods", "#passkey-offer", "#offer-create",
   "#offer-later", "#request-code", "#verify-code", "#email", "#code", "#verify", "#sent-to", "#resend",
-  "#change-email", "#other-methods", ".intro h1", ".intro .sub", "#passkey"];
+  "#change-email", "#other-methods", ".intro h1", ".intro .sub", "#passkey", "#consent"];
 
 const unescapeHtml = (value: string) =>
   value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -34,12 +34,14 @@ export async function runSignInPage(options: {
   query?: string; legacy?: { clientId: string; redirectUri: string; state: string };
   brand?: { name?: string; afterLoginUrl?: string }; next?: string; href?: string;
   routes: Record<string, Route>;
+  /** Another page to run instead of the sign-in page (e.g. consentPage). */
+  page?: Response;
 }) {
   const query = options.query ?? "";
   const legacy = options.legacy ?? { clientId: "", redirectUri: "", state: "" };
   const href = options.href ?? `${ORIGIN}/passport/login`;
   const location = { language: "en" as const, prefix: "/passport", route: "login", search: "" };
-  const html = await signInPage(location, query, legacy, options.brand ?? {}, options.next ?? "").text();
+  const html = await (options.page ?? signInPage(location, query, legacy, options.brand ?? {}, options.next ?? "")).text();
   const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1];
   if (!script) throw new Error("sign-in page has no inline script");
   const mainTag = html.match(/<main class="passport-card"[^>]*>/)?.[0] ?? "";
@@ -92,6 +94,7 @@ export async function runSignInPage(options: {
     fetch: fakeFetch,
     PublicKeyCredential: publicKeyCredential,
     URL,
+    URLSearchParams,
     AbortController,
     setInterval: () => 1,
     clearInterval: () => {},
@@ -105,5 +108,6 @@ export async function runSignInPage(options: {
     submitEmail: () => els["#request-code"].fire("submit", { submitter: sendButton }),
     setCode: (code: string) => { els["#code"].value = code; els["#code"].fire("input"); },
     clickSocial: (provider: string) => social.find((b) => b.dataset.provider === provider)!.fire("click"),
+    submitConsent: (value: string) => els["#consent"].fire("submit", { submitter: Object.assign(new Stub(), { value }) }),
   };
 }

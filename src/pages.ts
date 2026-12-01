@@ -143,10 +143,17 @@ async function act(button, action) {
   catch (error) { showStatus(error instanceof FeedbackError ? error.message : copy.failed, "error"); }
   finally { button.disabled = false; }
 }
+// A native app's callback (e.g. dev.pilothouse.passport:/callback) is allowed only when it is
+// exactly the redirect_uri of this signed authorization, which Better Auth matched to the client.
+function nativeCallback(url) {
+  const expected = oauthQuery ? new URLSearchParams(oauthQuery).get("redirect_uri") : "";
+  if (!expected || /^(javascript|data|vbscript|blob|file):$/i.test(url.protocol)) return false;
+  return url.href.split(/[?#]/)[0] === expected;
+}
 function followRedirect(target) {
   if (typeof target !== "string" || !target) return false;
   const url = new URL(target, window.location.origin);
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new FeedbackError(copy.badRedirect);
+  if (url.protocol !== "https:" && url.protocol !== "http:" && !nativeCallback(url)) throw new FeedbackError(copy.badRedirect);
   window.location.assign(url);
   return true;
 }

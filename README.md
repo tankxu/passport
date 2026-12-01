@@ -26,6 +26,11 @@ No self-registration or client secret is required on the device. An operator reg
 3. The app launches a system browser using the issuer's OIDC discovery document, `response_type=code`, scopes `openid offline_access`, random `state` and `nonce`, and PKCE `S256`. Check the redirect and state, exchange the code with its verifier and client ID (no secret), and persist refresh tokens only in the OS credential store. Verify ID-token signature against the issuer's JWKS, algorithm, issuer, audience, expiry and (on initial login) nonce. Use `(iss, sub)` for identity, never email. Consent is required. Local sign-out removes the app credentials; it does not sign other apps out of Passport.
 4. To disable new grants and refreshes, generate SQL with `node scripts/native-client.ts disable pilothouse-macos` and apply it to the same database. Already issued self-contained ID tokens remain valid until expiration.
 
+Known limits before any third-party client gets pairwise subjects:
+
+- `OIDC_PAIRWISE_SECRET` is only fed through an HMAC, so a short or empty value cannot break sign-in. A short value is still weak, so use at least 32 random characters.
+- If a client asks for a JWT access token with a `resource` (for example the UserInfo URL), Better Auth 1.7 signs that token with the account's internal id as `sub`, not the pairwise one. The client then gets the internal id too. This is acceptable for a first-party app like Pilothouse. Close it before a third-party pairwise client is registered.
+
 This does not change the legacy clients or enable dynamic client registration. Run `pnpm test` for the native consent, PKCE exchange, pairwise subject, refresh and disable regression test.
 
 ## Google and GitHub sign-in

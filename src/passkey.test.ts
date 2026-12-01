@@ -6,7 +6,7 @@ import { Script } from "node:vm";
 import worker from "./index.ts";
 import type { Env } from "./auth.ts";
 import { sameOriginNext } from "./next.ts";
-import { accountPage, signInPage } from "./pages.ts";
+import { accountPage, consentPage, signInPage } from "./pages.ts";
 import { SqliteD1 } from "./testing/sqlite-d1.ts";
 import { ORIGIN, runSignInPage } from "./testing/sign-in-page.ts";
 
@@ -298,4 +298,24 @@ test("a stale send reply does not overwrite a newer email", async () => {
   const verify = page.calls.find((c) => c.url.includes("/sign-in/email-otp"))!;
   assert.equal(verify.body.email, "b@example.test");
   assert.equal(verify.body.otp, "654321");
+});
+
+test("consent returns to a native app only at the authorization's own redirect_uri", async () => {
+  const location = { language: "en" as const, prefix: "/passport", route: "consent", search: "" };
+  const query = new URLSearchParams({ client_id: "pilothouse-macos", redirect_uri: "dev.pilothouse.passport:/callback", state: "s", sig: "x" }).toString();
+  for (const [url, allowed] of [
+    ["dev.pilothouse.passport:/callback?code=c&state=s", true],
+    ["dev.other.app:/callback?code=c&state=s", false],
+    ["dev.pilothouse.passport:/callback-other?code=c", false],
+    ["javascript:alert(1)//dev.pilothouse.passport:/callback", false],
+    ["https://rp.example/cb?code=c", true],
+  ] as const) {
+    const page = await runSignInPage({
+      page: consentPage(location, query, "pilothouse-macos", "openid"),
+      routes: { "/oauth2/consent": { payload: { redirect: true, url } } },
+    });
+    page.submitConsent("allow");
+    await page.flush();
+    assert.deepEqual(page.navigate, allowed ? [url] : [], url);
+  }
 });
