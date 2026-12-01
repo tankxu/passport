@@ -180,7 +180,9 @@ export function createAuth(env: Env, ctx: ExecutionContext) {
         consentPage: `${issuer}/consent`,
         allowDynamicClientRegistration: false,
         advertisedMetadata: { token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "private_key_jwt", "none"] },
-        pairwiseSecret: env.OIDC_PAIRWISE_SECRET ?? createHmac("sha256", env.BETTER_AUTH_SECRET)
+        // Always derived, so a short or empty OIDC_PAIRWISE_SECRET can neither fail Better Auth's
+        // 32-character check (taking every sign-in down) nor turn pairwise subjects off silently.
+        pairwiseSecret: createHmac("sha256", env.OIDC_PAIRWISE_SECRET?.trim() || env.BETTER_AUTH_SECRET)
           .update("passport/oidc/pairwise/v1").digest("base64url"),
         clientPrivileges: () => false,
         ...(quiz ? {
