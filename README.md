@@ -17,6 +17,17 @@ Run `pnpm typecheck` and `pnpm test` (`node --test src/*.test.ts src/*/*.test.ts
 
 Login and consent use the [Homepage shared page header and footer](https://github.com/4seas-community/homepage/tree/main/site-chrome). Wrangler copies the pinned package assets into the Worker’s static assets during its build. Use `/passport/en/login`, `/passport/zh/login`, or `/passport/th/login` to open a specific language.
 
+## Connect a trusted native app (OIDC)
+
+No self-registration or client secret is required on the device. An operator registers a public client with one exact, reverse-domain, hostless redirect and mandatory PKCE. This is separate from `PASSPORT_CLIENTS` (legacy protocol). For example, after deploying this version:
+
+1. Before enrolling users, set a stable `OIDC_PAIRWISE_SECRET` (at least 32 random characters) with `pnpm exec wrangler secret put OIDC_PAIRWISE_SECRET`. Back it up: changing it changes account identifiers. With no dedicated secret, a domain-separated key is derived from `BETTER_AUTH_SECRET`; changing that secret would then also change identifiers. Existing public-subject clients are unaffected.
+2. Generate and inspect the SQL: `node scripts/native-client.ts register pilothouse-macos dev.pilothouse.passport:/callback > native.sql`. Apply locally first: `pnpm exec wrangler d1 execute passport-auth --local --file native.sql`; use `--remote` only for the intended deployment. Re-registration fails rather than replacing an existing client. Better Auth 1.7 uses the redirect host as the pairwise sector; **only one hostless native client** may use this sector. Do not bypass this check or recycle its client ID. Additional apps should use distinct verified HTTPS sectors in a future registration flow.
+3. The app launches a system browser using the issuer's OIDC discovery document, `response_type=code`, scopes `openid offline_access`, random `state` and `nonce`, and PKCE `S256`. Check the redirect and state, exchange the code with its verifier and client ID (no secret), and persist refresh tokens only in the OS credential store. Verify ID-token signature against the issuer's JWKS, algorithm, issuer, audience, expiry and (on initial login) nonce. Use `(iss, sub)` for identity, never email. Consent is required. Local sign-out removes the app credentials; it does not sign other apps out of Passport.
+4. To disable new grants and refreshes, generate SQL with `node scripts/native-client.ts disable pilothouse-macos` and apply it to the same database. Already issued self-contained ID tokens remain valid until expiration.
+
+This does not change the legacy clients or enable dynamic client registration. Run `pnpm test` for the native consent, PKCE exchange, pairwise subject, refresh and disable regression test.
+
 ## Google and GitHub sign-in
 
 Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, and `GITHUB_CLIENT_SECRET` as encrypted secrets on the `passport-auth` Worker. Register these exact callback URLs in the corresponding provider settings:

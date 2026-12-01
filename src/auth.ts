@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
 import { betterAuth } from "better-auth";
@@ -45,6 +46,8 @@ export interface Env {
   EMAIL_BACKEND: string;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
+  /** Keep stable across Better Auth secret rotations once pairwise clients exist. */
+  OIDC_PAIRWISE_SECRET?: string;
   MAIL_FROM: string;
   RESEND_API_KEY?: string;
   /** JSON array of legacy connect clients. Empty or unset means there are none. */
@@ -176,6 +179,9 @@ export function createAuth(env: Env, ctx: ExecutionContext) {
         loginPage: `${issuer}/sign-in`,
         consentPage: `${issuer}/consent`,
         allowDynamicClientRegistration: false,
+        advertisedMetadata: { token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "private_key_jwt", "none"] },
+        pairwiseSecret: env.OIDC_PAIRWISE_SECRET ?? createHmac("sha256", env.BETTER_AUTH_SECRET)
+          .update("passport/oidc/pairwise/v1").digest("base64url"),
         clientPrivileges: () => false,
         ...(quiz ? {
           postLogin: quizPostLogin({ db: env.DB, clients: quizClients(env.QUIZ_CLIENTS), page: `${issuer}/quiz` }),
