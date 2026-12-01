@@ -4,7 +4,9 @@ export function sameOriginNext(value: string | null, issuer: string): string {
   try {
     const origin = new URL(issuer).origin;
     const url = new URL(value, origin);
-    return url.origin === origin ? url.href : "";
+    // blob: URLs can carry the same origin but are not a page to return to.
+    const web = url.protocol === "https:" || url.protocol === "http:";
+    return web && url.origin === origin ? url.href : "";
   } catch {
     return "";
   }

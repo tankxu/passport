@@ -347,6 +347,8 @@ const sentTo = document.querySelector("#sent-to");
 const resend = document.querySelector("#resend");
 let requestedEmail = "";
 let resendTimer = 0;
+// Bumped by every send and by Change, so a late reply for an earlier address is ignored.
+let sendAttempt = 0;
 const oauth = oauthQuery ? { oauth_query: oauthQuery } : {};
 if (hasLegacyRequest) {
   api("/get-session").then(async (session) => {
@@ -376,6 +378,7 @@ function startResendCountdown() {
   resendTimer = setInterval(tick, 1000);
 }
 async function sendCode(button, target) {
+  const attempt = ++sendAttempt;
   let message = "";
   await act(button, async () => {
     try {
@@ -387,7 +390,7 @@ async function sendCode(button, target) {
       message = copy.sentRecently;
     }
   });
-  if (!message) return;
+  if (!message || attempt !== sendAttempt) return;
   requestedEmail = target;
   sentTo.textContent = target;
   showCodeStep(true);
@@ -400,8 +403,13 @@ requestForm.addEventListener("submit", (event) => {
   event.preventDefault();
   sendCode(event.submitter, email.value.trim().toLowerCase());
 });
-resend.addEventListener("click", () => sendCode(resend, requestedEmail));
+resend.addEventListener("click", () => {
+  if (!verify.disabled) sendCode(resend, requestedEmail);
+});
 document.querySelector("#change-email").addEventListener("click", () => {
+  // Not while a code is being checked: that sign-in would finish for the old address.
+  if (verify.disabled) return;
+  sendAttempt++;
   clearInterval(resendTimer);
   showCodeStep(false);
   showStatus("");
@@ -416,7 +424,9 @@ verifyForm.addEventListener("submit", (event) => {
   event.preventDefault();
   act(verify, async () => {
     const result = await api("/sign-in/email-otp", { email: requestedEmail, otp: code.value, ...oauth });
-    const userId = await passkeyOfferUser();
+    // An app is waiting for this sign-in: its code expires and a later continuation
+    // would use whatever session is current by then, so go back to the app right away.
+    const userId = oauthQuery || hasLegacyRequest ? "" : await passkeyOfferUser();
     if (userId) showPasskeyOffer(userId, () => finishLogin(result));
     else await finishLogin(result);
   });
@@ -429,8 +439,9 @@ for (const button of document.querySelectorAll("[data-provider]")) {
   button.addEventListener("click", () => act(button, async () => {
     const result = await api("/sign-in/social", {
       provider: button.dataset.provider,
-      // OAuth clients continue straight to the authorization; Better Auth ignores this URL then.
-      callbackURL: oauthQuery ? window.location.href : offerThen(hasLegacyRequest || !landingURL ? window.location.href : landingURL),
+      // OAuth clients continue straight to the authorization (Better Auth ignores this URL then),
+      // and a legacy request returns to this page to finish at once. Only a plain sign-in gets the offer.
+      callbackURL: oauthQuery || hasLegacyRequest ? window.location.href : offerThen(landingURL),
       disableRedirect: true,
       ...oauth,
     });

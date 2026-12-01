@@ -8,6 +8,7 @@ import type { Env } from "./auth.ts";
 import { sameOriginNext } from "./next.ts";
 import { accountPage, signInPage } from "./pages.ts";
 import { SqliteD1 } from "./testing/sqlite-d1.ts";
+import { ORIGIN, runSignInPage } from "./testing/sign-in-page.ts";
 
 const SITE = "http://127.0.0.1:8788";
 let mails: { to: string; text: string }[] = [];
@@ -134,6 +135,7 @@ test("return addresses must stay on the issuer's origin", () => {
   assert.equal(sameOriginNext("//evil.example/x", issuer), "");
   assert.equal(sameOriginNext("https://evil.example/", issuer), "");
   assert.equal(sameOriginNext("javascript:alert(1)", issuer), "");
+  assert.equal(sameOriginNext("blob:https://4seas.xyz/0000", issuer), "");
   assert.equal(sameOriginNext(null, issuer), "");
 });
 
@@ -150,4 +152,150 @@ test("every page script is valid JavaScript", async () => {
     assert.ok(script);
     assert.doesNotThrow(() => new Script(script));
   }
+});
+
+const NO_LEGACY = { clientId: "", redirectUri: "", state: "" };
+type FakePage = Awaited<ReturnType<typeof runSignInPage>>;
+/** Drives the fake card from the email step to a submitted 6-digit code. */
+async function emailSignIn(page: FakePage, email: string, code: string) {
+  await page.flush();
+  page.setEmail(email);
+  page.submitEmail();
+  await page.flush();
+  page.setCode(code);
+  await page.flush();
+}
+
+test("legacy sign-in returns to the app without offering a passkey", async () => {
+  const page = await runSignInPage({
+    query: "",
+    legacy: { clientId: "coliving", redirectUri: "https://app.example/cb", state: "s1" },
+    routes: {
+      "/api/auth/get-session": { payload: {} },
+      "/api/auth/email-otp/send-verification-otp": { payload: {} },
+      "/api/auth/sign-in/email-otp": { payload: { user: { id: "u1" } } },
+      "/v1/connect/authorize": { payload: { redirect_to: "https://app.example/cb?code=abc&state=s1" } },
+    },
+  });
+  await page.flush();
+  page.setEmail("a@example.test");
+  page.submitEmail();
+  await page.flush();
+  assert.equal(page.el("#sent-to").textContent, "a@example.test");
+  page.setCode("123456");
+  await page.flush();
+  const authorize = page.calls.filter((c) => c.url.includes("/v1/connect/authorize"));
+  assert.equal(authorize.length, 1);
+  assert.equal(authorize[0].method, "POST");
+  assert.deepEqual(authorize[0].body, { client_id: "coliving", redirect_uri: "https://app.example/cb", state: "s1" });
+  assert.deepEqual(page.navigate, ["https://app.example/cb?code=abc&state=s1"]);
+  // The offer never runs: no passkey listing, and /get-session only for the startup check.
+  assert.ok(!page.calls.some((c) => c.url.includes("/passkey/list-user-passkeys")));
+  assert.equal(page.calls.filter((c) => c.url.includes("/api/auth/get-session")).length, 1);
+  assert.equal(page.el("#passkey-offer").hidden, true);
+});
+
+test("an oauth sign-in redirects to the client without offering a passkey", async () => {
+  const query = "client_id=coliving&response_type=code";
+  const page = await runSignInPage({
+    query,
+    routes: {
+      "/api/auth/email-otp/send-verification-otp": { payload: {} },
+      "/api/auth/sign-in/email-otp": { payload: { redirect: true, url: "https://rp.example/cb?code=x" } },
+    },
+  });
+  await emailSignIn(page, "a@example.test", "123456");
+  const signIn = page.calls.find((c) => c.url.includes("/sign-in/email-otp"))!;
+  assert.equal(signIn.body.oauth_query, query);
+  assert.deepEqual(page.navigate, ["https://rp.example/cb?code=x"]);
+  assert.ok(!page.calls.some((c) => c.url.includes("/passkey/list-user-passkeys") || c.url.includes("/api/auth/get-session")));
+  assert.equal(page.el("#passkey-offer").hidden, true);
+});
+
+test("a plain sign-in with no passkeys offers one and finishes after \"later\"", async () => {
+  const page = await runSignInPage({
+    query: "",
+    legacy: NO_LEGACY,
+    next: "/passport/en/profile",
+    routes: {
+      "/api/auth/email-otp/send-verification-otp": { payload: {} },
+      "/api/auth/sign-in/email-otp": { payload: { user: { id: "u1" } } },
+      "/api/auth/get-session": { payload: { user: { id: "u1" } } },
+      "/api/auth/passkey/list-user-passkeys": { payload: [] },
+    },
+  });
+  await emailSignIn(page, "a@example.test", "123456");
+  assert.equal(page.el("#passkey-offer").hidden, false);
+  assert.deepEqual(page.navigate, []);
+  page.el("#offer-later").fire("click");
+  await page.flush();
+  assert.deepEqual(page.navigate, ["/passport/en/profile"]);
+});
+
+test("the social sign-in callbackURL follows the kind of sign-in", async () => {
+  const social = { "/api/auth/sign-in/social": { payload: { url: "https://provider.example/oauth" } } };
+  // Legacy request: finish right back on this page.
+  const legacy = await runSignInPage({
+    query: "",
+    legacy: { clientId: "coliving", redirectUri: "https://app.example/cb", state: "s1" },
+    href: `${ORIGIN}/passport/login?client_id=coliving`,
+    routes: { "/api/auth/get-session": { payload: {} }, ...social },
+  });
+  await legacy.flush();
+  legacy.clickSocial("google");
+  await legacy.flush();
+  let call = legacy.calls.find((c) => c.url.includes("/sign-in/social"))!;
+  assert.equal(call.body.provider, "google");
+  assert.equal(call.body.callbackURL, `${ORIGIN}/passport/login?client_id=coliving`);
+  assert.equal(call.body.disableRedirect, true);
+  assert.deepEqual(legacy.navigate, ["https://provider.example/oauth"]);
+
+  // Plain sign-in with a next URL: the account page offers a passkey first.
+  const withNext = await runSignInPage({ query: "", legacy: NO_LEGACY, next: `${ORIGIN}/x`, routes: { ...social } });
+  await withNext.flush();
+  withNext.clickSocial("github");
+  await withNext.flush();
+  call = withNext.calls.find((c) => c.url.includes("/sign-in/social"))!;
+  assert.ok(call.body.callbackURL.startsWith(`/passport/en/account?setup=1&next=${encodeURIComponent(`${ORIGIN}/x`)}`));
+
+  // Plain sign-in with nowhere to go: the next param stays empty.
+  const bare = await runSignInPage({ query: "", legacy: NO_LEGACY, routes: { ...social } });
+  await bare.flush();
+  bare.clickSocial("google");
+  await bare.flush();
+  call = bare.calls.find((c) => c.url.includes("/sign-in/social"))!;
+  assert.equal(call.body.callbackURL, "/passport/en/account?setup=1&next=");
+});
+
+test("a stale send reply does not overwrite a newer email", async () => {
+  let resolveA!: (value: unknown) => void;
+  const gateA = new Promise((resolve) => { resolveA = resolve; });
+  const page = await runSignInPage({
+    query: "",
+    legacy: NO_LEGACY,
+    routes: {
+      "/api/auth/email-otp/send-verification-otp": (call) =>
+        call.body.email === "a@example.test" ? gateA.then(() => ({ payload: {} })) : { payload: {} },
+      "/api/auth/sign-in/email-otp": { payload: { user: { id: "u1" } } },
+      "/api/auth/get-session": { payload: { user: { id: "u1" } } },
+      "/api/auth/passkey/list-user-passkeys": { payload: [{ id: "pk-1" }] },
+    },
+  });
+  await page.flush();
+  page.setEmail("a@example.test");
+  page.submitEmail(); // held pending
+  await page.flush();
+  page.el("#change-email").fire("click");
+  page.setEmail("b@example.test");
+  page.submitEmail();
+  await page.flush();
+  assert.equal(page.el("#sent-to").textContent, "b@example.test");
+  resolveA(null); // the stale reply for A arrives last
+  await page.flush();
+  assert.equal(page.el("#sent-to").textContent, "b@example.test");
+  page.setCode("654321");
+  await page.flush();
+  const verify = page.calls.find((c) => c.url.includes("/sign-in/email-otp"))!;
+  assert.equal(verify.body.email, "b@example.test");
+  assert.equal(verify.body.otp, "654321");
 });
