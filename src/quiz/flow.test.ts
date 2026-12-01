@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import worker from "../index.ts";
+import { nativeClientSQL } from "../../scripts/native-client.ts";
 import type { Env } from "../auth.ts";
 import { SqliteD1 } from "../testing/sqlite-d1.ts";
 import { bankSeedSql, clearBankCache } from "./bank.ts";
@@ -35,7 +36,7 @@ after(() => {
 
 let ipCounter = 0;
 
-function setup(options: { mode?: "off" | "on"; schema?: "main" | "full"; clients?: string } = {}) {
+function setup(options: { mode?: "off" | "on"; schema?: "main" | "full"; clients?: string; env?: Partial<Env> } = {}) {
   const { mode = "on", schema = "full" } = options;
   mails = [];
   clearBankCache();
@@ -58,6 +59,7 @@ function setup(options: { mode?: "off" | "on"; schema?: "main" | "full"; clients
     LINK_SERVICE_KEY: "link-test-key",
     ...(mode === "on" ? { QUIZ_REGISTRATION: "on" } : {}),
     ...(options.clients !== undefined ? { QUIZ_CLIENTS: options.clients } : {}),
+    ...options.env,
   } as Env;
   const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p), passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
 
@@ -185,6 +187,35 @@ function setup(options: { mode?: "off" | "on"; schema?: "main" | "full"; clients
   return { d1, env, Browser, tables, userRow, quizRow, codeFor, signIn, createClient, authorize, redirectResult, exchange, takeQuiz };
 }
 
+type FlowCtx = ReturnType<typeof setup>;
+
+/** Public native client: PKCE authorize (consent included) and token exchange, no client secret. */
+function nativePkce(ctx: FlowCtx) {
+  const client_id = "pilothouse-macos";
+  const redirect_uri = "dev.pilothouse.passport:/callback";
+  ctx.d1.sqlite.exec(nativeClientSQL("register", client_id, redirect_uri));
+  const grant = async (browser: InstanceType<FlowCtx["Browser"]>) => {
+    const verifier = randomBytes(32).toString("base64url");
+    const query = new URLSearchParams({
+      client_id, redirect_uri, response_type: "code", scope: "openid offline_access", state: "state", nonce: "nonce",
+      code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    });
+    const auth = await browser.request(`/api/auth/oauth2/authorize?${query}`);
+    let url = new URL(auth.headers.get("location") ?? auth.json.url, SITE);
+    if (url.pathname.endsWith("/consent")) {
+      const res = await browser.request("/api/auth/oauth2/consent", { accept: true, oauth_query: url.search.slice(1) });
+      assert.equal(res.status, 200, res.text);
+      url = new URL(res.json.redirect_uri ?? res.json.url ?? res.headers.get("location"));
+    }
+    assert.equal(url.protocol, "dev.pilothouse.passport:");
+    assert.equal(url.searchParams.get("state"), "state");
+    return { code: url.searchParams.get("code")!, verifier };
+  };
+  const exchange = (fields: Record<string, string>) => new ctx.Browser().request("/api/auth/oauth2/token", new URLSearchParams({ client_id, ...fields }));
+  const claims = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString());
+  return { client_id, redirect_uri, grant, exchange, claims };
+}
+
 // ---------- switch off: zero impact, on main's schema ----------
 
 test("off, main schema: email sign-up and sign-in work and user rows and sessions match main", async () => {
@@ -209,6 +240,42 @@ test("off, main schema: OIDC clients get codes and standard claims only, even if
   assert.deepEqual(Object.keys(userinfo).sort(), ["email", "email_verified", "name", "sub"]);
   const idClaims = JSON.parse(Buffer.from(String(token.id_token).split(".")[1], "base64url").toString());
   assert.ok(!Object.keys(idClaims).some((key) => key.includes("quiz") || key.includes("registration")));
+});
+
+test("registered native app uses PKCE without a secret and receives a stable private subject", async () => {
+  const ctx = setup({ mode: "off", schema: "main" });
+  const { client_id, redirect_uri, grant, exchange, claims } = nativePkce(ctx);
+  assert.throws(() => ctx.d1.sqlite.exec(nativeClientSQL("register", "another", "dev.other.app:/callback")));
+  const { browser, user } = await ctx.signIn("pilot@example.test");
+  const bad = await grant(browser);
+  assert.notEqual((await exchange({ grant_type: "authorization_code", redirect_uri, code: bad.code, code_verifier: "incorrect" })).status, 200);
+  const { code, verifier } = await grant(browser);
+  const token = await exchange({ grant_type: "authorization_code", redirect_uri, code, code_verifier: verifier });
+  assert.equal(token.status, 200, token.text);
+  const id = claims(token.json.id_token);
+  assert.equal(id.nonce, "nonce"); assert.equal(id.aud, client_id); assert.ok(id.sub); assert.notEqual(id.sub, user.id);
+  const info = await browser.request("/api/auth/oauth2/userinfo", undefined, {Authorization: `Bearer ${token.json.access_token}`});
+  assert.equal(info.json.sub, id.sub);
+  const refreshed = await exchange({ grant_type: "refresh_token", refresh_token: token.json.refresh_token });
+  assert.equal(refreshed.status, 200, refreshed.text); assert.equal(claims(refreshed.json.id_token).sub, id.sub);
+  ctx.d1.sqlite.exec(nativeClientSQL("disable", client_id));
+  assert.notEqual((await exchange({ grant_type: "refresh_token", refresh_token: refreshed.json.refresh_token })).status, 200);
+});
+
+test("short or empty OIDC_PAIRWISE_SECRET still serves login and a private native subject", async () => {
+  for (const pairwise of ["short", ""]) {
+    const ctx = setup({ mode: "off", schema: "main", env: { OIDC_PAIRWISE_SECRET: pairwise } });
+    const login = await new ctx.Browser().request("/passport/login");
+    assert.equal(login.status, 200, `OIDC_PAIRWISE_SECRET=${JSON.stringify(pairwise)}: ${login.text}`);
+    const { redirect_uri, grant, exchange, claims } = nativePkce(ctx);
+    const { browser, user } = await ctx.signIn("pilot@example.test");
+    const { code, verifier } = await grant(browser);
+    const token = await exchange({ grant_type: "authorization_code", redirect_uri, code, code_verifier: verifier });
+    assert.equal(token.status, 200, token.text);
+    const sub = claims(token.json.id_token).sub;
+    assert.ok(sub, JSON.stringify(pairwise));
+    assert.notEqual(sub, user.id);
+  }
 });
 
 test("off, main schema: legacy link, authorize and token exchange work", async () => {
